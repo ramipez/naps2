@@ -6,7 +6,7 @@ namespace NAPS2.ImportExport.Documents;
 public record DocumentData
 {
     private const string UNKNOWN_TOWN = "SIN PUEBLO";
-    private const int MAX_PART_LENGTH = 60;
+    private const int MAX_PART_LENGTH = 100;
 
     public string? Town { get; init; }
 
@@ -16,9 +16,14 @@ public record DocumentData
     public string? HealthInsurer { get; init; }
 
     /// <summary>
-    /// The name of the main person in the document, with the surname first.
+    /// The surname of the main person in the document.
     /// </summary>
-    public string? PersonName { get; init; }
+    public string? PersonSurname { get; init; }
+
+    /// <summary>
+    /// The given names of the main person in the document.
+    /// </summary>
+    public string? PersonGivenNames { get; init; }
 
     /// <summary>
     /// The DNI of the main person in the document.
@@ -36,25 +41,38 @@ public record DocumentData
     public IReadOnlyList<DateTime> Dates { get; init; } = [];
 
     /// <summary>
-    /// Gets the file name (without extension) for the document, which is one of:
-    /// "TOWN SURNAME NAME DNI yyyy-MM-dd" if the document is about a single person,
-    /// "TOWN-HEALTH INSURER yyyy-MM-dd" if it isn't and a health insurer was recognized, or
-    /// "TOWN yyyy-MM-dd" if neither was recognized.
+    /// Whether the document is about a person or a health insurer that could be recognized.
     /// </summary>
-    public string GetFileName(DateTime scanDate)
+    public bool HasSubject => IsAboutOnePerson || CleanPart(HealthInsurer) != "";
+
+    // E.g. a list of patients sent to a health insurer has many DNIs, and shouldn't be named after the first one
+    private bool IsAboutOnePerson =>
+        CleanPart(PersonSurname) != "" && CleanPart(PersonDni) != "" && Dnis.Count <= 1;
+
+    /// <summary>
+    /// Gets the file name (without extension) for the document, which is one of:
+    /// "TOWN-SURNAME-NAME-DNI" if the document is about a single person,
+    /// "TOWN-HEALTH INSURER" if it isn't and a health insurer was recognized, or
+    /// "TOWN" if neither was recognized.
+    /// </summary>
+    public string GetFileName()
     {
         var town = CleanPart(Town);
-        if (town == "") town = UNKNOWN_TOWN;
-        var insurer = CleanPart(HealthInsurer);
-        var person = CleanPart(PersonName);
-        var dni = CleanPart(PersonDni);
+        string?[] subject = CleanPart(HealthInsurer) != "" && !IsAboutOnePerson
+            ? [HealthInsurer]
+            : [PersonSurname, PersonGivenNames, PersonDni];
+        return string.Join("-", subject.Select(CleanPart).Where(x => x != "").Prepend(town == "" ? UNKNOWN_TOWN : town));
+    }
 
-        // E.g. a list of patients sent to a health insurer has many DNIs, and shouldn't be named after the first one
-        bool isAboutOnePerson = person != "" && dni != "" && Dnis.Count <= 1;
-        var subject = insurer != "" && !isAboutOnePerson
-            ? $"-{insurer}"
-            : string.Concat(new[] { person, dni }.Where(x => x != "").Select(x => $" {x}"));
-        return $"{town}{subject} {scanDate:yyyy-MM-dd}";
+    /// <summary>
+    /// Whether this can be the data of another page of the same document, i.e. it doesn't have a different subject.
+    /// </summary>
+    public bool IsCompatibleWith(DocumentData other)
+    {
+        if (!HasSubject || !other.HasSubject) return true;
+        if (Town != null && other.Town != null && CleanPart(Town) != CleanPart(other.Town)) return false;
+        if (IsAboutOnePerson && other.IsAboutOnePerson) return CleanPart(PersonDni) == CleanPart(other.PersonDni);
+        return CleanPart(HealthInsurer) == CleanPart(other.HealthInsurer);
     }
 
     // The text comes from the document, so we need to make sure it can't affect the path in unexpected ways

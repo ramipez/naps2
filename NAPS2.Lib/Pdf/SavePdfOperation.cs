@@ -84,6 +84,16 @@ internal class SavePdfOperation : OperationBase
             bool result = false;
             try
             {
+                List<RecognizedDocument>? documents = null;
+                if (needsDocumentName)
+                {
+                    documents = await _documentRecognizer.Recognize(images, ocrParams, pdfSettings.SinglePagePdfs,
+                        new ProgressHandler(OnProgress, CancelToken));
+                    imagesByFile = documents.Select(x => x.Images.ToArray()).ToArray();
+                    singleFile = imagesByFile.Length == 1;
+                    Status.CurrentProgress = 0;
+                    Status.MaxProgress = singleFile ? images.Count : imagesByFile.Length;
+                }
                 int i = 0;
                 foreach (var imagesForFile in imagesByFile)
                 {
@@ -92,21 +102,13 @@ internal class SavePdfOperation : OperationBase
                         result = false;
                         break;
                     }
-                    RecognizedDocument? document = null;
-                    if (needsDocumentName)
+                    var document = documents?[i];
+                    if (document != null)
                     {
-                        Status.StatusText = UiStrings.RecognizingDocument;
-                        InvokeStatusChanged();
-                        document = await _documentRecognizer.Recognize(imagesForFile, ocrParams, CancelToken);
-                        if (CancelToken.IsCancellationRequested)
-                        {
-                            result = false;
-                            break;
-                        }
                         reservations.Add(_nameManager.Reserve(fileName, context with
                         {
                             BatchIndex = null,
-                            DocumentName = document.Data.GetFileName(context.DateTime),
+                            DocumentName = document.Name,
                             SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
                         }));
                     }

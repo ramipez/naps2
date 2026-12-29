@@ -3,6 +3,7 @@ using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Email;
 using NAPS2.Images.Bitwise;
 using NAPS2.Lib.Tests.Automation;
+using NAPS2.Lib.Tests.ImportExport.Documents;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
 using NAPS2.Sdk.Tests;
@@ -363,7 +364,7 @@ public class SavePdfOperationTests : ContextualTests
     }
 
     private const string PERSON_TEXT = "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678";
-    private const string PERSON_FILE = "TANDIL PEREZ JUAN 12345678 2024-03-07";
+    private const string PERSON_FILE = "TANDIL-PEREZ-JUAN-12345678";
 
     private static readonly OcrParams TestOcrParams = new("spa", OcrMode.Fast, 0);
 
@@ -458,5 +459,59 @@ public class SavePdfOperationTests : ContextualTests
 
         emailProviderFactory.CheckAsserts();
         Assert.False(File.Exists(P($"{PERSON_FILE}.txt")));
+    }
+
+    [Fact]
+    public async Task DocumentName_SplitsAndCombinesDocuments()
+    {
+        const string town = "Municipalidad de Tandil\n";
+        SetUpFakeOcr(new()
+        {
+            { LoadImage(ImageResources.dog), town + "Obra Social: OSDE" },
+            { LoadImage(ImageResources.dog_gray), "continuación sin datos" },
+            { LoadImage(ImageResources.dog_bw), PERSON_TEXT },
+            { LoadImage(ImageResources.cat), town + "Obra Social: OSDE otra" }
+        }, delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"),
+            CreateScannedImages(ImageResources.dog, ImageResources.dog_gray, ImageResources.dog_bw, ImageResources.cat));
+
+        Assert.Equal(2, Folder.GetFiles().Length);
+        PdfAsserts.AssertPageCount(3, P("TANDIL-OSDE.pdf"));
+        PdfAsserts.AssertPageCount(1, P($"{PERSON_FILE}.pdf"));
+    }
+
+    [Fact]
+    public async Task DocumentName_CombinesInvoicesByCuit()
+    {
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE", delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"), [
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781)),
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, 30123456781))
+        ]);
+
+        PdfAsserts.AssertPageCount(2, P("TANDIL-OSDE.pdf"));
+        var text = File.ReadAllText(P("TANDIL-OSDE.txt"));
+        Assert.Contains("nroCmp: 1", text);
+        Assert.Contains("nroCmp: 2", text);
+    }
+
+    [Fact]
+    public async Task DocumentName_UnrecognizedFilesAreNotCombined()
+    {
+        SetUpFakeOcr(ifNoMatch: "nada", delay: 0, splitWords: true);
+        ProcessedImage FromFile(byte[] image, string path)
+        {
+            var scanned = CreateScannedImages(image).Single();
+            return scanned.WithPostProcessingData(
+                scanned.PostProcessingData with { OriginalFilePath = path }, true);
+        }
+
+        await SaveDocument(P("$(doc).pdf"),
+            [FromFile(ImageResources.dog, "a.pdf"), FromFile(ImageResources.dog_gray, "b.pdf")]);
+
+        PdfAsserts.AssertImages(P("SIN PUEBLO.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P("SIN PUEBLO.1.pdf"), ImageResources.dog_gray);
     }
 }

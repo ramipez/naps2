@@ -45,7 +45,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
         @")(?!\w)");
 
     private static readonly Regex SurnameFirstLabel =
-        new(@"(?<!\w)APELLIDOS?\s*(?:\(S\)\s*)?(?:Y|E|,|/|-)\s*NOMBRES?(?:\s*\(S\))?(?!\w)[ ]*[:.\-]*");
+        new(@"(?<!\w)APELLIDOS?\s*(?:\(S\)\s*)?(?:Y|E|,|/|-)\s*NOMBRES?(?:\s*\(S\))?(?!\w)(?:\s*/\s*RAZON\s+SOCIAL)?[ ]*[:.\-]*");
 
     private static readonly Regex NameFirstLabel =
         new(@"(?<!\w)NOMBRES?\s*(?:\(S\)\s*)?(?:Y|E|,|/|-)\s*APELLIDOS?(?:\s*\(S\))?(?!\w)[ ]*[:.\-]*");
@@ -67,6 +67,12 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
         @"(?<!\w)(?:OBRA\s+SOCIAL(?:\s*/\s*PREPAGA)?|O\.\s?SOCIAL|COBERTURA(?:\s+(?:MEDICA|SOCIAL))?|PREPAGA|O\.\s?S\.?)\s*:");
 
     private static readonly Regex InsurerFullName = new(@"(?<!\w)OBRA\s+SOCIAL\s+(?=(?:DEL?|PARA)\s)");
+
+    private static readonly Regex InvoiceRecipientLabel =
+        new(@"(?<!\w)APELLIDO\s+Y\s+NOMBRE\s*/\s*RAZON\s+SOCIAL\s*:[ \t]*");
+
+    private static readonly Regex CompanyNameEnd = new(
+        @"\t|\s{3,}|\||;|(?<!\w)(?:DOMICILIO|CONDICION|CUIT|C\.U\.I\.T|DNI|FECHA|LOCALIDAD|TEL|TELEFONO|PERIODO)(?!\w)");
 
     private static readonly Regex NoInsurer = new(@"^(?:NO|NINGUNA|SIN|PARTICULAR|S/)(?!\w)");
 
@@ -91,7 +97,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
     private static readonly HashSet<string> Titles =
         ["SR", "SRA", "SRTA", "SEÑOR", "SEÑORA", "DON", "DOÑA", "DR", "DRA", "LIC", "ING"];
 
-    public DocumentData Extract(string text)
+    /// <summary>
+    /// Extracts the data from the text of a document. For invoices, the data in the QR code identifies the recipient,
+    /// which is who the document is about.
+    /// </summary>
+    public DocumentData Extract(string text, InvoiceQrCode? invoice = null)
     {
         var folded = TextFolding.Fold(text);
 
@@ -120,11 +130,31 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             }
         }
 
+        var insurer = FindHealthInsurer(text, folded);
+        var personName = person?.Name;
+        if (invoice?.RecipientId != null && FindInvoiceRecipient(text, folded, invoice) is { } recipient)
+        {
+            if (invoice.RecipientDni != null)
+            {
+                personName = NormalizeName(recipient, NameOrder.SurnameFirst) ?? personName;
+                personDni = invoice.RecipientDni;
+                dniMatches.Clear();
+            }
+            else
+            {
+                insurer = FindKeyword(keywords.HealthInsurers, recipient, TextFolding.Fold(recipient)) ??
+                          TextFolding.Fold(recipient);
+                personName = null;
+                personDni = null;
+            }
+        }
+
         return new DocumentData
         {
             Town = FindTown(text, folded),
-            HealthInsurer = FindHealthInsurer(text, folded),
-            PersonName = person?.Name,
+            HealthInsurer = insurer,
+            PersonSurname = personName?.Surname,
+            PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
             Dnis = dniMatches.Select(x => x.Dni).Concat(personDni == null ? [] : [personDni]).Distinct().ToList(),
             Cuits = cuits,
@@ -186,12 +216,59 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             if (known != null) return known;
         }
         if (labelled.Count > 0) return TextFolding.Fold(labelled[0]);
-        var keyword = FindKeyword(keywords.HealthInsurers, text, folded);
-        if (keyword != null) return keyword;
         var fullName = InsurerFullName.Match(folded);
-        return fullName.Success
-            ? "OBRA SOCIAL " + TextFolding.Fold(GetValue(text, folded, fullName.Index + fullName.Length)).Split(',', '.')[0]
-            : null;
+        var name = fullName.Success ? ReadCompanyName(text, fullName.Index) : null;
+        if (name != null)
+        {
+            var known = FindKeyword(keywords.HealthInsurers, name, TextFolding.Fold(name));
+            if (known != null) return known;
+            // A line in uppercase is the actual name, but otherwise it can be a sentence that mentions other things too
+            if (!name.Any(char.IsLower)) return name;
+        }
+        return FindKeyword(keywords.HealthInsurers, text, folded) ??
+               (name != null ? TextFolding.Fold(name).Split(',', '.')[0] : null);
+    }
+
+    private static string? FindInvoiceRecipient(string text, string folded, InvoiceQrCode invoice)
+    {
+        // With OCR the name is after its label, but the text in the original PDF files is in a different order, with the
+        // name after the issuer's CUIT
+        foreach (Match match in InvoiceRecipientLabel.Matches(folded))
+        {
+            int start = match.Index + match.Length;
+            if (ReadCompanyName(text, start) is { } name) return name;
+        }
+        var issuer = Regex.Match(folded, $@"(?<=^|\n){Regex.Escape(invoice.IssuerCuit ?? "-")}\s*\n");
+        return issuer.Success ? ReadCompanyName(text, issuer.Index + issuer.Length) : null;
+    }
+
+    /// <summary>
+    /// Gets the name of a company or organization, which can take two lines if it's long. Returns null if there's no name
+    /// in the line.
+    /// </summary>
+    private static string? ReadCompanyName(string text, int start)
+    {
+        const int minWrappedLength = 30;
+
+        var lines = text.Substring(start).Split('\n');
+        var name = CutAtNextField(lines[0]);
+        if (name.Count(char.IsLetter) < 3) return null;
+        if (lines.Length > 1 && name.Length >= minWrappedLength && !name.Any(char.IsLower))
+        {
+            var next = lines[1].Trim();
+            if (next != "" && next == CutAtNextField(next) &&
+                next.All(c => char.IsUpper(c) || c is ' ' or '.' or '-' or ',' or '(' or ')'))
+            {
+                name += " " + next;
+            }
+        }
+        return name;
+
+        static string CutAtNextField(string line)
+        {
+            var next = CompanyNameEnd.Match(TextFolding.Fold(line));
+            return (next.Success ? line.Substring(0, next.Index) : line).Trim(' ', '\r', '.', ',', ':', '-');
+        }
     }
 
     private static string? FindKeyword(IReadOnlyList<DocumentKeywords.Keyword> keywords, string text, string folded,
@@ -205,7 +282,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             .Select(x => x.Name).FirstOrDefault();
     }
 
-    private static (string Name, int Index)? FindPerson(string text, string folded)
+    private static (PersonName Name, int Index)? FindPerson(string text, string folded)
     {
         return FindLabelled(SurnameFirstLabel, NameOrder.SurnameFirst)
                ?? FindSeparateNames()
@@ -213,7 +290,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
                ?? FindLabelled(PersonLabel, NameOrder.Unknown)
                ?? FindBeforeDni();
 
-        (string, int)? FindLabelled(Regex label, NameOrder order)
+        (PersonName, int)? FindLabelled(Regex label, NameOrder order)
         {
             foreach (Match match in label.Matches(folded))
             {
@@ -223,7 +300,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             return null;
         }
 
-        (string, int)? FindSeparateNames()
+        (PersonName, int)? FindSeparateNames()
         {
             var surnameLabel = SurnameLabel.Match(folded);
             if (!surnameLabel.Success) return null;
@@ -233,11 +310,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             var surname = ReadNameWords(GetValue(text, folded, surnameLabel.Index + surnameLabel.Length));
             var name = ReadNameWords(GetValue(text, folded, nameLabel.Index + nameLabel.Length));
             if (surname.Count == 0 || name.Count == 0) return null;
-            return (JoinName(surname.Concat(name)), Math.Min(surnameLabel.Index, nameLabel.Index));
+            return (new PersonName(JoinWords(surname), JoinWords(name)), Math.Min(surnameLabel.Index, nameLabel.Index));
         }
 
         // E.g. "Juan Pérez, DNI 12.345.678"
-        (string, int)? FindBeforeDni()
+        (PersonName, int)? FindBeforeDni()
         {
             foreach (Match match in DniPattern.Matches(folded))
             {
@@ -279,36 +356,53 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
     }
 
     /// <summary>
-    /// Gets a name as "SURNAME NAME", or null if it doesn't look like a full name.
+    /// Splits a name into surname and given names. Returns null if it doesn't look like a full name.
     /// </summary>
-    private static string? NormalizeName(string value, NameOrder order)
+    private static PersonName? NormalizeName(string value, NameOrder order)
     {
         int comma = value.IndexOf(',');
         if (comma > 0)
         {
             var surname = ReadNameWords(value.Substring(0, comma));
             var name = ReadNameWords(value.Substring(comma + 1));
-            if (surname.Count is > 0 and <= 3 && name.Count > 0) return JoinName(surname.Concat(name));
+            if (surname.Count is > 0 and <= 3 && name.Count > 0)
+            {
+                return new PersonName(JoinWords(surname), JoinWords(name));
+            }
             value = value.Substring(0, comma);
         }
 
         var words = ReadNameWords(value);
         if (words.Count < 2) return null;
-        if (order == NameOrder.SurnameFirst) return JoinName(words);
+        if (order == NameOrder.SurnameFirst) return SplitSurnameFirst(words);
 
         // E.g. "Juan PÉREZ"
         var upper = words.Where(x => !x.Any(char.IsLower)).ToList();
-        if (upper.Count > 0 && upper.Count < words.Count) return JoinName(upper.Concat(words.Except(upper)));
+        if (upper.Count > 0 && upper.Count < words.Count)
+        {
+            return new PersonName(JoinWords(upper), JoinWords(words.Except(upper)));
+        }
 
         // Without other information, names in uppercase are usually from forms and lists that have the surname first
-        if (order == NameOrder.Unknown && upper.Count == words.Count) return JoinName(words);
+        if (order == NameOrder.Unknown && upper.Count == words.Count) return SplitSurnameFirst(words);
 
         int surnameStart = words.Count - 1;
         while (surnameStart > 1 && Connectors.Contains(TextFolding.Fold(words[surnameStart - 1]))) surnameStart--;
-        return JoinName(words.Skip(surnameStart).Concat(words.Take(surnameStart)));
+        return new PersonName(JoinWords(words.Skip(surnameStart)), JoinWords(words.Take(surnameStart)));
     }
 
-    private static string JoinName(IEnumerable<string> words) => TextFolding.Fold(string.Join(" ", words));
+    // We can't know if there are two surnames, so we assume there's only one
+    private static PersonName SplitSurnameFirst(List<string> words)
+    {
+        int surnameLength = 1;
+        while (surnameLength < words.Count - 1 && Connectors.Contains(TextFolding.Fold(words[surnameLength - 1])))
+        {
+            surnameLength++;
+        }
+        return new PersonName(JoinWords(words.Take(surnameLength)), JoinWords(words.Skip(surnameLength)));
+    }
+
+    private static string JoinWords(IEnumerable<string> words) => TextFolding.Fold(string.Join(" ", words));
 
     private static List<string> ReadNameWords(string value)
     {
@@ -387,6 +481,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
     private static string FirstLine(string text) => text.TrimStart().Split('\r', '\n')[0];
 
     private static string[] Tokenize(string text) => text.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+    private record PersonName(string Surname, string GivenNames);
 
     private enum NameOrder
     {

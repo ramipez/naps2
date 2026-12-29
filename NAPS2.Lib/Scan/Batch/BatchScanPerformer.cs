@@ -289,33 +289,21 @@ public class BatchScanPerformer : IBatchScanPerformer
             }
             if (GetSavePathExtension().ToLower() == ".pdf")
             {
-                var nameContext = NameContext.FromSaveParams(saveParams);
-                RecognizedDocument? document = null;
                 try
                 {
                     if (NameManager.NeedsDocumentName(_savePath!))
                     {
-                        document = await new DocumentRecognizer(_pdfExporter.ScanningContext)
-                            .Recognize(images, _config.DefaultOcrParams(), _cancelToken);
-                        _cancelToken.ThrowIfCancellationRequested();
-                        nameContext = nameContext with
+                        var documents = await new DocumentRecognizer(_pdfExporter.ScanningContext)
+                            .Recognize(images, _config.DefaultOcrParams(), false, _cancelToken);
+                        foreach (var document in documents)
                         {
-                            BatchIndex = null,
-                            DocumentName = document.Data.GetFileName(saveParams.DateTime),
-                            SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
-                        };
+                            _cancelToken.ThrowIfCancellationRequested();
+                            await SavePdf(document.Images.ToList(), saveParams, document);
+                        }
                     }
-                    using var reservation = _nameManager.Reserve(_savePath!, nameContext);
-                    var exportParams = new PdfExportParams(
-                        _config.Get(c => c.PdfSettings.Metadata).Substitute(_nameManager, saveParams.DateTime),
-                        _config.Get(c => c.PdfSettings.Encryption),
-                        _config.Get(c => c.PdfSettings.Compat),
-                        _config.Get(c => c.PdfSettings.Compression));
-                    bool success = await _pdfExporter.Export(reservation.Name, images, exportParams,
-                        _config.DefaultOcrParams(), _cancelToken);
-                    if (success && document?.QrCodes.Any() == true)
+                    else
                     {
-                        QrTextFile.Write(Path.ChangeExtension(reservation.Name, QrTextFile.EXTENSION), document);
+                        await SavePdf(images, saveParams, null);
                     }
                 }
                 finally
@@ -331,6 +319,32 @@ public class BatchScanPerformer : IBatchScanPerformer
                 var op = _operationFactory.Create<SaveImagesOperation>();
                 op.Start(_savePath!, images, _config.Get(c => c.ImageSettings), saveParams);
                 await op.Success;
+            }
+        }
+
+        private async Task SavePdf(List<ProcessedImage> images, SaveParams saveParams, RecognizedDocument? document)
+        {
+            var nameContext = NameContext.FromSaveParams(saveParams);
+            if (document != null)
+            {
+                nameContext = nameContext with
+                {
+                    BatchIndex = null,
+                    DocumentName = document.Name,
+                    SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
+                };
+            }
+            using var reservation = _nameManager.Reserve(_savePath!, nameContext);
+            var exportParams = new PdfExportParams(
+                _config.Get(c => c.PdfSettings.Metadata).Substitute(_nameManager, saveParams.DateTime),
+                _config.Get(c => c.PdfSettings.Encryption),
+                _config.Get(c => c.PdfSettings.Compat),
+                _config.Get(c => c.PdfSettings.Compression));
+            bool success = await _pdfExporter.Export(reservation.Name, images, exportParams,
+                _config.DefaultOcrParams(), _cancelToken);
+            if (success && document?.QrCodes.Any() == true)
+            {
+                QrTextFile.Write(Path.ChangeExtension(reservation.Name, QrTextFile.EXTENSION), document);
             }
         }
 

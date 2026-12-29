@@ -7,8 +7,6 @@ namespace NAPS2.Lib.Tests.ImportExport.Documents;
 // All the data here is made up
 public class DocumentDataExtractorTests : ContextualTests
 {
-    private static readonly DateTime ScanDate = new(2026, 12, 29, 15, 30, 0);
-
     private DocumentData Extract(string text, string towns = null)
     {
         if (towns != null)
@@ -18,7 +16,7 @@ public class DocumentDataExtractorTests : ContextualTests
         return new DocumentDataExtractor(DocumentKeywords.Load(FolderPath)).Extract(text);
     }
 
-    private string FileName(string text, string towns = null) => Extract(text, towns).GetFileName(ScanDate);
+    private string FileName(string text, string towns = null) => Extract(text, towns).GetFileName();
 
     [Fact]
     public void PersonForm()
@@ -33,7 +31,7 @@ public class DocumentDataExtractorTests : ContextualTests
             CBU: 0140999 8 0123456789012 6
             Se firma a los 5 días del mes de marzo de 2026
             """);
-        Assert.Equal("GENERAL PUEYRREDON PEREZ GOMEZ JUAN IGNACIO 12345678 2026-12-29", data.GetFileName(ScanDate));
+        Assert.Equal("GENERAL PUEYRREDON-PEREZ GOMEZ-JUAN IGNACIO-12345678", data.GetFileName());
         Assert.Equal("OSDE", data.HealthInsurer);
         Assert.Equal(["20-12345678-6"], data.Cuits);
         Assert.Equal(["Calle Falsa 123, 2° B"], data.Addresses);
@@ -47,13 +45,13 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("Obra Social de los Empleados de Comercio")]
     public void HealthInsurerDocument(string line)
     {
-        Assert.Equal("TANDIL-OSECAC 2026-12-29", FileName($"Municipalidad de Tandil, Hospital\n{line}"));
+        Assert.Equal("TANDIL-OSECAC", FileName($"Municipalidad de Tandil, Hospital\n{line}"));
     }
 
     [Fact]
     public void ListOfPatients_NamedByHealthInsurer()
     {
-        Assert.Equal("TANDIL-IOMA 2026-12-29", FileName("""
+        Assert.Equal("TANDIL-IOMA", FileName("""
             MUNICIPALIDAD DE TANDIL
             Obra Social: IOMA
             Paciente: PEREZ JUAN DNI 12.345.678
@@ -74,7 +72,7 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("Titular: PEREZ JUAN\nCUIL 20123456786")]
     public void PersonFormats(string text)
     {
-        Assert.Equal("TANDIL PEREZ JUAN 12345678 2026-12-29", FileName($"Municipio de Tandil\n{text}"));
+        Assert.Equal("TANDIL-PEREZ-JUAN-12345678", FileName($"Municipio de Tandil\n{text}"));
     }
 
     [Theory]
@@ -87,15 +85,15 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("nada reconocible", "SIN PUEBLO")]
     public void Towns(string text, string expected)
     {
-        Assert.Equal($"{expected} 2026-12-29", FileName(text));
+        Assert.Equal(expected, FileName(text));
     }
 
     [Fact]
     public void TownsFile()
     {
         const string towns = "# comentario\nGENERAL PUEYRREDON; MAR DEL PLATA\nTANDIL";
-        Assert.Equal("GENERAL PUEYRREDON 2026-12-29", FileName("Hospital de Mar del Plata", towns));
-        Assert.Equal("TANDIL 2026-12-29", FileName("Municipalidad de Tandil Area Contable", towns));
+        Assert.Equal("GENERAL PUEYRREDON", FileName("Hospital de Mar del Plata", towns));
+        Assert.Equal("TANDIL", FileName("Municipalidad de Tandil Area Contable", towns));
     }
 
     [Fact]
@@ -112,6 +110,61 @@ public class DocumentDataExtractorTests : ContextualTests
     public void FileNameHasNoPathCharacters()
     {
         var data = new DocumentData { Town = @"..\..\A/B:C", HealthInsurer = "$(n) %TEMP%" };
-        Assert.Equal("A B C-N TEMP 2026-12-29", data.GetFileName(ScanDate));
+        Assert.Equal("A B C-N TEMP", data.GetFileName());
+    }
+
+    [Fact]
+    public void Surnames()
+    {
+        Assert.Equal("TANDIL-DE LA FUENTE-JUAN CARLOS-12345678",
+            FileName("Municipalidad de Tandil\nApellido y Nombre: DE LA FUENTE JUAN CARLOS DNI 12345678"));
+        Assert.Equal("TANDIL-DE LA FUENTE-JUAN CARLOS-12345678",
+            FileName("Municipalidad de Tandil\nSr. Juan Carlos de la Fuente, DNI 12345678"));
+    }
+
+    // The text in the original PDF files isn't in reading order
+    private const string INVOICE_PDF_TEXT = """
+        MUNICIPALIDAD DE TANDIL
+        Apellido y Nombre / Razón Social:
+        Domicilio:
+        01/09/2026 31/10/2026 29/12/2026
+        30123456781
+        {0}
+        Calle Falsa 123 Piso:1 - Capital Federal
+        Contado
+        CUIT:
+        Razón Social:
+        descuento Afiliado Juan Pérez OSDE
+        """;
+
+    private const string INVOICE_OCR_TEXT = """
+        Razón Social: MUNICIPALIDAD DE TANDIL Fecha de Emisión: 29/12/2026
+        CUIT: 30123456781 Apellido y Nombre / Razón Social: {0}
+        Condición frente al IVA: IVA Sujeto Exento Domicilio: Calle Falsa 123
+        descuento Afiliado Juan Pérez OSDE
+        """;
+
+    [Theory]
+    [InlineData(80, 30123456781, "ACCION SOCIAL INVENTADA", "ACCION SOCIAL INVENTADA")]
+    [InlineData(80, 30123456781, "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS Y\nPRUEBAS", "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS Y PRUEBAS")]
+    [InlineData(80, 30123456781, "OBRA SOCIAL DE LOS EMPLEADOS DE COMERCIO", "OSECAC")]
+    [InlineData(80, 20123456786, "PEREZ JUAN", "PEREZ-JUAN-12345678")]
+    [InlineData(96, 12345678, "PEREZ JUAN", "PEREZ-JUAN-12345678")]
+    public void Invoice(int recipientType, long recipient, string name, string expected)
+    {
+        var invoice = InvoiceQrCode.Decode(CreateInvoiceQr(1, recipientType, recipient));
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath));
+        foreach (var format in new[] { INVOICE_PDF_TEXT, INVOICE_OCR_TEXT })
+        {
+            var data = extractor.Extract(string.Format(format, name), invoice);
+            Assert.Equal($"TANDIL-{expected}", data.GetFileName());
+        }
+    }
+
+    internal static string CreateInvoiceQr(int number, int recipientType, long recipient)
+    {
+        var json = $"{{\"ver\":1,\"cuit\":30123456781,\"nroCmp\":{number},\"importe\":1500.5," +
+                   $"\"tipoDocRec\":{recipientType},\"nroDocRec\":{recipient}}}";
+        return "https://www.arca.gob.ar/fe/qr/?p=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json));
     }
 }
