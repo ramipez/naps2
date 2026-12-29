@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace NAPS2.ImportExport.Documents;
@@ -17,6 +18,10 @@ public class InvoiceQrCode
     {
         Fields = fields;
         IssuerCuit = GetField("cuit");
+        Date = DateTime.TryParseExact(GetField("fecha"), "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var date)
+            ? date
+            : null;
         var type = GetField("tipoDocRec");
         var number = GetField("nroDocRec");
         if (type is DOCUMENT_TYPE_CUIT or DOCUMENT_TYPE_CUIL && number is { Length: 11 })
@@ -34,6 +39,8 @@ public class InvoiceQrCode
     public IReadOnlyList<(string Key, string Value)> Fields { get; }
 
     public string? IssuerCuit { get; }
+
+    public DateTime? Date { get; }
 
     /// <summary>
     /// The CUIT or DNI of the recipient, or null if it isn't identified.

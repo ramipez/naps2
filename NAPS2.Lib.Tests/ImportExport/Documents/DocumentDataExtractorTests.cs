@@ -152,18 +152,29 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData(96, 12345678, "PEREZ JUAN", "PEREZ-JUAN-12345678")]
     public void Invoice(int recipientType, long recipient, string name, string expected)
     {
-        var invoice = InvoiceQrCode.Decode(CreateInvoiceQr(1, recipientType, recipient));
+        var invoice = InvoiceQrCode.Decode(CreateInvoiceQr(1, recipientType, recipient, "2026-12-29"));
         var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath));
         foreach (var format in new[] { INVOICE_PDF_TEXT, INVOICE_OCR_TEXT })
         {
             var data = extractor.Extract(string.Format(format, name), invoice);
-            Assert.Equal($"TANDIL-{expected}", data.GetFileName());
+            Assert.Equal($"TANDIL-{expected} 2026-12-29", data.GetFileName());
         }
     }
 
-    internal static string CreateInvoiceQr(int number, int recipientType, long recipient)
+    [Theory]
+    [InlineData("Fecha de Emisión: 03/11/2026\nFecha de Vto. para el pago: 13/11/2026", " 2026-11-03")]
+    [InlineData("Factura B\nFecha: 03-11-26", " 2026-11-03")]
+    [InlineData("Fecha: 03/11/2026", "")]
+    [InlineData("Fecha de Emisión:\n01/09/2026 31/10/2026", "")]
+    [InlineData("Fecha de nacimiento: 03/11/1980", "")]
+    public void InvoiceDate(string text, string expected)
     {
-        var json = $"{{\"ver\":1,\"cuit\":30123456781,\"nroCmp\":{number},\"importe\":1500.5," +
+        Assert.Equal($"TANDIL-OSDE{expected}", FileName($"Municipalidad de Tandil\nObra Social: OSDE\n{text}"));
+    }
+
+    internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "")
+    {
+        var json = $"{{\"ver\":1,\"fecha\":\"{date}\",\"cuit\":30123456781,\"nroCmp\":{number},\"importe\":1500.5," +
                    $"\"tipoDocRec\":{recipientType},\"nroDocRec\":{recipient}}}";
         return "https://www.arca.gob.ar/fe/qr/?p=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json));
     }

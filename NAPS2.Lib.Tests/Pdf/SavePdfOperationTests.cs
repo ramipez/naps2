@@ -432,15 +432,15 @@ public class SavePdfOperationTests : ContextualTests
     public async Task DocumentName_QrCodes()
     {
         SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
-        File.WriteAllText(P($"{PERSON_FILE}.txt"), "blah");
+        File.WriteAllText(P($"{PERSON_FILE} 2024-03-01.txt"), "blah");
         var invoice = Convert.ToBase64String("""{"ver":1,"fecha":"2024-03-01","cuit":30123456781,"importe":1500.5}"""u8);
 
         await SaveDocument(P("$(doc).pdf"),
             [CreateQrImage("hola ñandú", "https://www.afip.gob.ar/fe/qr/?p=" + invoice)]);
 
-        Assert.Equal("blah", File.ReadAllText(P($"{PERSON_FILE}.txt")));
-        Assert.True(File.Exists(P($"{PERSON_FILE}.1.pdf")));
-        var text = File.ReadAllText(P($"{PERSON_FILE}.1.txt"));
+        Assert.Equal("blah", File.ReadAllText(P($"{PERSON_FILE} 2024-03-01.txt")));
+        Assert.True(File.Exists(P($"{PERSON_FILE} 2024-03-01.1.pdf")));
+        var text = File.ReadAllText(P($"{PERSON_FILE} 2024-03-01.1.txt"));
         Assert.Contains("hola ñandú", text);
         Assert.Contains("cuit: 30123456781", text);
         Assert.Contains("importe: 1500.5", text);
@@ -487,12 +487,12 @@ public class SavePdfOperationTests : ContextualTests
         SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE", delay: 0, splitWords: true);
 
         await SaveDocument(P("$(doc).pdf"), [
-            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781)),
-            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, 30123456781))
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781, "2026-11-03")),
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, 30123456781, "2026-10-05"))
         ]);
 
-        PdfAsserts.AssertPageCount(2, P("TANDIL-OSDE.pdf"));
-        var text = File.ReadAllText(P("TANDIL-OSDE.txt"));
+        PdfAsserts.AssertPageCount(2, P("TANDIL-OSDE 2026-11-03.pdf"));
+        var text = File.ReadAllText(P("TANDIL-OSDE 2026-11-03.txt"));
         Assert.Contains("nroCmp: 1", text);
         Assert.Contains("nroCmp: 2", text);
     }

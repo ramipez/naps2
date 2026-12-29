@@ -60,7 +60,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 foreach (var document in splitDocuments)
                 {
                     var data = ExtractAll(document);
-                    var name = data.GetFileName();
+                    var name = data.GetFileNameWithoutDate();
                     var invoiceKey = document.Select(x => x.InvoiceKey).WhereNotNull().FirstOrDefault();
                     if (invoiceKey != null && data.HasSubject)
                     {
@@ -79,11 +79,16 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                         results.Add((name, data.HasSubject, document.ToList()));
                     }
                 }
-                return results.Select(x => new RecognizedDocument(
-                    x.Name,
-                    x.Pages.Select(page => page.Image).ToList(),
-                    ExtractAll(x.Pages),
-                    x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList())).ToList();
+                return results.Select(x =>
+                {
+                    // The invoices that are combined can have different dates, so we use the latest one
+                    var data = ExtractAll(x.Pages) with { InvoiceDate = x.Pages.Max(page => page.Data.InvoiceDate) };
+                    return new RecognizedDocument(
+                        data.AddInvoiceDate(x.Name),
+                        x.Pages.Select(page => page.Image).ToList(),
+                        data,
+                        x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList());
+                }).ToList();
             }
 
             DocumentData ExtractAll(List<Page> document) => document.Count == 1

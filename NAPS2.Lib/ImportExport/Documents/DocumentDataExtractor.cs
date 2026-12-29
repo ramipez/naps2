@@ -26,6 +26,14 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
     private static readonly Regex NumericDatePattern = new(
         @"(?<![\d/\-.])(?:(?<d>\d{1,2})\s?([/\-.])\s?(?<m>\d{1,2})\s?\1\s?(?<y>\d{4}|\d{2})|(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2}))(?![\d/\-]|\.\d)");
 
+    private static readonly Regex InvoiceDateLabel = new(
+        @"(?<!\w)FECHA\s+(?:DE\s+)?(?:LA\s+)?(?:EMISION|FACTURA|COMPROBANTE)[ \t]*[:.\-]*[ \t]*(?=\d)");
+
+    private static readonly Regex DateLabel = new(@"(?<!\w)FECHA[ \t]*:[ \t]*(?=\d)");
+
+    private static readonly Regex InvoiceTitle = new(
+        "(?<!\\w)(?:FACTURA|NOTA\\s+DE\\s+(?:CREDITO|DEBITO))[ \\t]+[\"']?[ABCEM](?!\\w)");
+
     private static readonly string[] Months =
     [
         "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE",
@@ -156,6 +164,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             PersonSurname = personName?.Surname,
             PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
+            InvoiceDate = invoice?.Date ?? FindInvoiceDate(folded),
             Dnis = dniMatches.Select(x => x.Dni).Concat(personDni == null ? [] : [personDni]).Distinct().ToList(),
             Cuits = cuits,
             Cbus = cbus,
@@ -434,16 +443,29 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
         return text.Substring(start, end - start).Trim(' ', '\r', '.', ',', '-', '_', ':', '(');
     }
 
+    private static DateTime? FindInvoiceDate(string folded)
+    {
+        // A date with no more details is only the invoice date if the document is actually an invoice
+        var label = InvoiceDateLabel.Match(folded);
+        if (!label.Success && InvoiceTitle.IsMatch(folded)) label = DateLabel.Match(folded);
+        if (!label.Success) return null;
+        int start = label.Index + label.Length;
+        var match = NumericDatePattern.Match(folded, start);
+        return match.Success && match.Index == start ? ParseNumericDate(match) : null;
+    }
+
     private static List<DateTime> FindDates(string folded)
     {
-        var numeric = NumericDatePattern.Matches(folded).Select(x => (x.Index, Date: ParseDate(
-            int.Parse(x.Groups["d"].Value), int.Parse(x.Groups["m"].Value), int.Parse(x.Groups["y"].Value))));
+        var numeric = NumericDatePattern.Matches(folded).Select(x => (x.Index, Date: ParseNumericDate(x)));
         var written = WrittenDatePattern.Matches(folded).Select(x => (x.Index, Date: ParseDate(
             int.Parse(x.Groups[1].Value),
             x.Groups[2].Value == "SETIEMBRE" ? 9 : Array.IndexOf(Months, x.Groups[2].Value) + 1,
             int.Parse(x.Groups[3].Value))));
         return numeric.Concat(written).OrderBy(x => x.Index).Select(x => x.Date).OfType<DateTime>().Distinct().ToList();
     }
+
+    private static DateTime? ParseNumericDate(Match match) => ParseDate(
+        int.Parse(match.Groups["d"].Value), int.Parse(match.Groups["m"].Value), int.Parse(match.Groups["y"].Value));
 
     private static DateTime? ParseDate(int day, int month, int year)
     {

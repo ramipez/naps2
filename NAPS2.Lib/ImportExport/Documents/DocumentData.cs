@@ -30,6 +30,12 @@ public record DocumentData
     /// </summary>
     public string? PersonDni { get; init; }
 
+    /// <summary>
+    /// The issue date of the invoice, or null if the document isn't an invoice. If there are several invoices this is the
+    /// date of the latest one.
+    /// </summary>
+    public DateTime? InvoiceDate { get; init; }
+
     public IReadOnlyList<string> Dnis { get; init; } = [];
 
     public IReadOnlyList<string> Cuits { get; init; } = [];
@@ -54,8 +60,14 @@ public record DocumentData
     /// "TOWN-SURNAME-NAME-DNI" if the document is about a single person,
     /// "TOWN-HEALTH INSURER" if it isn't and a health insurer was recognized, or
     /// "TOWN" if neither was recognized.
+    /// For invoices, the issue date is added at the end as " yyyy-MM-dd".
     /// </summary>
-    public string GetFileName()
+    public string GetFileName() => AddInvoiceDate(GetFileNameWithoutDate());
+
+    internal string AddInvoiceDate(string name) =>
+        InvoiceDate == null ? name : $"{name} {InvoiceDate.Value:yyyy-MM-dd}";
+
+    internal string GetFileNameWithoutDate()
     {
         var town = CleanPart(Town);
         string?[] subject = CleanPart(HealthInsurer) != "" && !IsAboutOnePerson
