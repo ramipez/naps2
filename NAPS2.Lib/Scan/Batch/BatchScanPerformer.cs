@@ -295,10 +295,17 @@ public class BatchScanPerformer : IBatchScanPerformer
                     {
                         var documents = await new DocumentRecognizer(_pdfExporter.ScanningContext)
                             .Recognize(images, _config.DefaultOcrParams(), false, saveParams.DateTime, _cancelToken);
-                        foreach (var document in documents)
+                        try
                         {
-                            _cancelToken.ThrowIfCancellationRequested();
-                            await SavePdf(document.Images.ToList(), saveParams, document);
+                            foreach (var document in documents)
+                            {
+                                _cancelToken.ThrowIfCancellationRequested();
+                                await SavePdf(document.Images.ToList(), saveParams, document);
+                            }
+                        }
+                        finally
+                        {
+                            documents.ForEach(x => x.Dispose());
                         }
                     }
                     else

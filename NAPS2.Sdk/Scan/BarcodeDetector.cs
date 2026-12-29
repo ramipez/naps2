@@ -10,6 +10,9 @@ namespace NAPS2.Scan;
 /// </summary>
 internal static class BarcodeDetector
 {
+    // Equivalent to an A4 page at 200 dpi
+    private const int MAX_PIXELS_TO_ENLARGE = 4_000_000;
+
     private static readonly BarcodeFormat PATCH_T_FORMAT = BarcodeFormat.CODE_39;
 
     public static Barcode Detect(IMemoryImage image, BarcodeDetectionOptions options)
@@ -34,9 +37,18 @@ internal static class BarcodeDetector
     }
 
     /// <summary>
-    /// Gets the text of all the QR codes in the image.
+    /// Gets all the QR codes in the image.
     /// </summary>
-    public static IReadOnlyList<string> DetectQrCodes(IMemoryImage image)
+    public static IReadOnlyList<QrCode> DetectQrCodes(IMemoryImage image)
+    {
+        var qrCodes = DetectQrCodesAtOriginalSize(image);
+        if (qrCodes.Count > 0 || (long) image.Width * image.Height > MAX_PIXELS_TO_ENLARGE) return qrCodes;
+        // With ~2 pixels per module ZXing often can't find or read the QR code, but it can if the image is larger
+        using var enlarged = image.Clone().PerformTransform(new ScaleTransform(2));
+        return DetectQrCodesAtOriginalSize(enlarged);
+    }
+
+    private static IReadOnlyList<QrCode> DetectQrCodesAtOriginalSize(IMemoryImage image)
     {
         var reader = new BarcodeReader<IMemoryImage>(x => new MemoryImageLuminanceSource(x))
         {
@@ -47,13 +59,23 @@ internal static class BarcodeDetector
             }
         };
         var results = reader.DecodeMultiple(image);
-        if (results == null && reader.Decode(image) is { } single)
+        if (results == null)
         {
-            results = [single];
+            var single = reader.Decode(image) ?? LowResolutionQrDecoder.Decode(new MemoryImageLuminanceSource(image));
+            results = single == null ? [] : [single];
         }
-        return results?.Select(x => x.Text).Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList() ?? [];
+        return results.Where(x => !string.IsNullOrEmpty(x.Text)).GroupBy(x => x.Text)
+            .Select(x => new QrCode(x.Key, GetRotation(x.First()))).ToList();
     }
-    
+
+    private static int GetRotation(Result result)
+    {
+        // The points are the bottom left, top left and top right corners
+        if (result.ResultPoints is not { Length: >= 3 } points) return 0;
+        var angle = Math.Atan2(points[2].Y - points[1].Y, points[2].X - points[1].X) * 180 / Math.PI;
+        return ((int) Math.Round(angle / 90) * 90 + 360) % 360;
+    }
+
     private class MemoryImageLuminanceSource : LuminanceSource
     {
         public MemoryImageLuminanceSource(IMemoryImage image)
@@ -75,3 +97,8 @@ internal static class BarcodeDetector
         public override byte[] Matrix { get; }
     }
 }
+
+/// <summary>
+/// A QR code detected in an image. Rotation is how much it's rotated clockwise, as a multiple of 90 degrees.
+/// </summary>
+internal record QrCode(string Text, int Rotation);

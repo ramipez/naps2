@@ -514,4 +514,55 @@ public class SavePdfOperationTests : ContextualTests
         PdfAsserts.AssertImages(P("SIN PUEBLO 2024-03-07.pdf"), ImageResources.dog);
         PdfAsserts.AssertImages(P("SIN PUEBLO 2024-03-07.1.pdf"), ImageResources.dog_gray);
     }
+
+    private const string UPSIDE_DOWN_TEXT = "SNN :elouejsig OZNvs :ozew uen :opiyedy eg [90S eiqo ap [epos uozew yoyo";
+
+    [Theory]
+    [InlineData(90)]
+    [InlineData(180)]
+    [InlineData(270)]
+    public async Task DocumentName_RotatedInvoice(int rotation)
+    {
+        // The QR code has the actual orientation, so the text doesn't need to be read in the original one
+        SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
+        var qrCode = DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781, "2024-03-01");
+        using var upright = CreateQrImage(qrCode, qrCode).Render();
+        var rotated = ScanningContext.CreateProcessedImage(
+            upright.Clone().PerformTransform(new RotationTransform(rotation)));
+
+        await SaveDocument(P("$(doc).pdf"), [rotated]);
+
+        var saved = await new PdfImporter(ScanningContext).Import(P("TANDIL-PEREZ-JUAN-12345678 2024-03-01.pdf"))
+            .ToListAsync();
+        using var savedImage = Assert.Single(saved).Render();
+        Assert.True(savedImage.Height > savedImage.Width);
+        Assert.Equal(0, NAPS2.Scan.BarcodeDetector.DetectQrCodes(savedImage)[0].Rotation);
+        await ScanningContext.OcrEngine!.ReceivedWithAnyArgs(1).ProcessImage(default!, default!, default!, default);
+    }
+
+    [Fact]
+    public async Task DocumentName_UpsideDownText()
+    {
+        SetUpFakeOcr(new()
+        {
+            { LoadImage(ImageResources.dog), PERSON_TEXT + "\nFecha: 01/03/2024 Domicilio: Calle 1" },
+            { LoadImage(ImageResources.dog).PerformTransform(new RotationTransform(180)), UPSIDE_DOWN_TEXT }
+        }, delay: 0, splitWords: true);
+        var upsideDown = ScanningContext.CreateProcessedImage(
+            LoadImage(ImageResources.dog).PerformTransform(new RotationTransform(180)));
+
+        await SaveDocument(P("$(doc).pdf"), [upsideDown]);
+
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog);
+    }
+
+    [Fact]
+    public async Task DocumentName_UnreadableTextIsNotRotated()
+    {
+        SetUpFakeOcr(ifNoMatch: UPSIDE_DOWN_TEXT, delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog));
+
+        PdfAsserts.AssertImages(P("SIN PUEBLO 2024-03-07.pdf"), ImageResources.dog);
+    }
 }

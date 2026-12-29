@@ -21,6 +21,9 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     ///
     /// OCR is only done if it's enabled in the provided parameters. The OCR results are cached, so exporting the same
     /// images to a PDF with the same parameters doesn't need to do it again.
+    ///
+    /// Pages that were scanned upside down or sideways are rotated in the returned documents. The documents must be
+    /// disposed, which doesn't affect the provided images.
     /// </summary>
     public async Task<List<RecognizedDocument>> Recognize(ICollection<ProcessedImage> images, OcrParams ocrParams,
         bool separatePages, DateTime currentDate, ProgressHandler progress)
@@ -35,8 +38,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             {
                 if (cancelToken.IsCancellationRequested) return [];
                 using var rendered = image.Render();
-                var qrCodes = BarcodeDetector.DetectQrCodes(rendered);
-                tasks.Add(CreatePage(image, qrCodes, ReadText(image, rendered, ocrParams, cancelToken)));
+                tasks.Add(CreatePage(image, BarcodeDetector.DetectQrCodes(rendered), rendered));
             }
             var pages = await Task.WhenAll(tasks);
             if (cancelToken.IsCancellationRequested) return [];
@@ -44,11 +46,16 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             var documents = separatePages ? pages.Select(x => new List<Page> { x }).ToList() : SplitPages(pages);
             return NameDocuments(documents, combine: !separatePages);
 
-            async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<string> qrCodes, Task<string> textTask)
+            async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered)
             {
-                var text = await textTask;
-                var invoice = qrCodes.Select(InvoiceQrCode.Decode).WhereNotNull().FirstOrDefault();
-                var page = new Page(image, text, qrCodes, invoice, extractor.Extract(text, invoice));
+                var (invoice, qrRotation) = qrCodes.Select(x => (Invoice: InvoiceQrCode.Decode(x.Text), x.Rotation))
+                    .FirstOrDefault(x => x.Invoice != null);
+                // Other QR codes (e.g. in a sticker) can have a different orientation than the page
+                var (text, rotation) = invoice != null && qrRotation != 0
+                    ? ((await ReadRotatedText(image, 360 - qrRotation, ocrParams, cancelToken)).Text, 360 - qrRotation)
+                    : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
+                var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice,
+                    extractor.Extract(text, invoice));
                 progress.Report(Interlocked.Increment(ref pagesDone), images.Count);
                 return page;
             }
@@ -89,7 +96,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                     };
                     return new RecognizedDocument(
                         data.AddDate(x.Name, currentDate),
-                        x.Pages.Select(page => page.Image).ToList(),
+                        x.Pages.Select(page => Rotate(page.Image, page.Rotation)).ToList(),
                         data,
                         x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList());
                 }).ToList();
@@ -131,18 +138,48 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         return document.All(x => x.Data.IsCompatibleWith(page.Data));
     }
 
-    private Task<string> ReadText(ProcessedImage image, IMemoryImage rendered, OcrParams ocrParams,
+    private static ProcessedImage Rotate(ProcessedImage image, int rotation) =>
+        rotation == 0 ? image.Clone() : image.WithTransform(new RotationTransform(rotation));
+
+    /// <summary>
+    /// Gets the text of the page and the rotation needed to have it upright.
+    /// </summary>
+    private async Task<(string Text, int Rotation)> ReadTextInAnyOrientation(ProcessedImage image,
+        IMemoryImage rendered, OcrParams ocrParams, CancellationToken cancelToken)
+    {
+        // Don't use the rendered image after the first await as it's only valid until then
+        var original = await ReadText(image, rendered, ocrParams, cancelToken);
+        // Tesseract can read text that's sideways, but if it's upside down the result has no actual words
+        int[] rotations = original.IsSideways ? [90, 270] : TextOrientation.MayBeUpsideDown(original.Text) ? [180] : [];
+        foreach (var rotation in rotations)
+        {
+            var rotated = await ReadRotatedText(image, rotation, ocrParams, cancelToken);
+            if (!rotated.IsSideways && TextOrientation.IsReadable(rotated.Text)) return (rotated.Text, rotation);
+        }
+        return (original.Text, 0);
+    }
+
+    private async Task<PageText> ReadRotatedText(ProcessedImage image, int rotation, OcrParams ocrParams,
+        CancellationToken cancelToken)
+    {
+        if (cancelToken.IsCancellationRequested) return new PageText("", false);
+        using var rotatedImage = Rotate(image, rotation);
+        using var rendered = rotatedImage.Render();
+        return await ReadText(rotatedImage, rendered, ocrParams, cancelToken);
+    }
+
+    private Task<PageText> ReadText(ProcessedImage image, IMemoryImage rendered, OcrParams ocrParams,
         CancellationToken cancelToken)
     {
         var pdfText = PdfExporter.ReadPdfText(image, scanningContext.Logger);
         if (!string.IsNullOrWhiteSpace(pdfText))
         {
-            return Task.FromResult(pdfText!);
+            return Task.FromResult(new PageText(pdfText!, false));
         }
         var engine = scanningContext.OcrEngine;
         if (engine == null || string.IsNullOrEmpty(ocrParams.LanguageCode))
         {
-            return Task.FromResult("");
+            return Task.FromResult(new PageText("", false));
         }
         var tempPath = Path.Combine(scanningContext.TempFolderPath, Path.GetRandomFileName() + ".jpg");
         if (!scanningContext.OcrRequestQueue.HasCachedResult(engine, image, ocrParams))
@@ -152,16 +189,20 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         }
         return RunOcr();
 
-        async Task<string> RunOcr()
+        async Task<PageText> RunOcr()
         {
             var result = await scanningContext.OcrRequestQueue.Enqueue(
                 scanningContext, engine, image, tempPath, ocrParams, OcrPriority.Foreground, cancelToken);
-            return result == null ? "" : string.Join("\n", result.Lines.Select(x => x.Text));
+            return result == null
+                ? new PageText("", false)
+                : new PageText(string.Join("\n", result.Lines.Select(x => x.Text)), TextOrientation.IsSideways(result));
         }
     }
 
-    private record Page(ProcessedImage Image, string Text, IReadOnlyList<string> QrCodes, InvoiceQrCode? Invoice,
-        DocumentData Data)
+    private record PageText(string Text, bool IsSideways);
+
+    private record Page(ProcessedImage Image, int Rotation, string Text, IReadOnlyList<string> QrCodes,
+        InvoiceQrCode? Invoice, DocumentData Data)
     {
         /// <summary>
         /// The imported PDF file the page comes from, if any.
@@ -181,4 +222,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
 /// A document to be saved to its own file, which can have a name that's the same as other documents.
 /// </summary>
 internal record RecognizedDocument(string Name, IReadOnlyList<ProcessedImage> Images, DocumentData Data,
-    IReadOnlyList<string> QrCodes);
+    IReadOnlyList<string> QrCodes) : IDisposable
+{
+    public void Dispose()
+    {
+        foreach (var image in Images)
+        {
+            image.Dispose();
+        }
+    }
+}

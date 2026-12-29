@@ -82,9 +82,9 @@ internal class SavePdfOperation : OperationBase
         RunAsync(async () =>
         {
             bool result = false;
+            List<RecognizedDocument>? documents = null;
             try
             {
-                List<RecognizedDocument>? documents = null;
                 if (needsDocumentName)
                 {
                     documents = await _documentRecognizer.Recognize(images, ocrParams, pdfSettings.SinglePagePdfs,
@@ -160,6 +160,7 @@ internal class SavePdfOperation : OperationBase
             finally
             {
                 reservations.ForEach(x => x.Dispose());
+                documents?.ForEach(x => x.Dispose());
                 GC.Collect();
             }
 

@@ -91,6 +91,15 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("MUNICIPALIDAD DE LA MATANZA SECRETARIA DE SALUD", "LA MATANZA")]
     [InlineData("Municipalidad de\nCañuelas", "CAÑUELAS")]
     [InlineData("Localidad: Batán   Provincia: Buenos Aires", "BATAN")]
+    // Title split in two lines
+    [InlineData("MUNICIPALIDAD DE VILLA\nNUEVA", "VILLA NUEVA")]
+    [InlineData("MUNICIPALIDAD DE VILLA C FACTURA\nNUEVA COD. 011\nRazón Social: MUNICIPALIDAD DE VILLA NUEVA", "VILLA NUEVA")]
+    [InlineData("MUNICIPALIDAD DE VILLA\nC FACTURA\nNUEVA COD. 011\nRazón Social: MUNICIPALIDAD DE VILLA NUEVA Fecha", "VILLA NUEVA")]
+    [InlineData("MUNICIPALIDAD DE\nVILLA CARLOS\nPAZ COD. 011", "VILLA CARLOS PAZ")]
+    [InlineData("MUNICIPALIDAD DE LA\r\nPLATA COD. 011", "LA PLATA")]
+    [InlineData("MUNICIPALIDAD DE SAN ANTONIO\nDE ARECO\nRazón Social: MUNICIPALIDAD DE SAN ANTONIO DE ARECO", "SAN ANTONIO DE ARECO")]
+    [InlineData("MUNICIPALIDAD DE TANDIL\nFACTURA\nMunicipalidad de Tandil Norte", "TANDIL NORTE")]
+    [InlineData("Municipalidad de Tandil\nPEREZ JUAN", "TANDIL")]
     [InlineData("nada reconocible", "SIN PUEBLO")]
     public void Towns(string text, string expected)
     {
@@ -191,6 +200,36 @@ public class DocumentDataExtractorTests : ContextualTests
     {
         var data = Extract($"Municipalidad de Tandil\nObra Social: OSDE\n{text}");
         Assert.Equal($"TANDIL-OSDE {expected}", data.GetFileName(CurrentDate));
+    }
+
+    [Theory]
+    // In the QR code, when nothing can be read
+    [InlineData("", true, "TANDIL-OSDE")]
+    // The lists have priority over the text
+    [InlineData("Municipalidad de Tandll\nObra Social: 0SDF", true, "TANDIL-OSDE")]
+    // In the text
+    [InlineData("CUIT: 30123456781\nCUIT: 30-71234567-1", false, "TANDIL-OSDE")]
+    [InlineData("CUIT: 30-11111111-8", false, "SIN PUEBLO")]
+    public void CuitsInLists(string text, bool hasQrCode, string expected)
+    {
+        File.WriteAllText(Path.Combine(FolderPath, DocumentKeywords.TOWNS_FILE),
+            "30-11111111-8\nAzul; 30-22222222-7\nTandil; 30-12345678-1");
+        File.WriteAllText(Path.Combine(FolderPath, DocumentKeywords.HEALTH_INSURERS_FILE),
+            "CUIT 30712345671; OSDE");
+        var invoice = hasQrCode ? InvoiceQrCode.Decode(CreateInvoiceQr(1, 80, 30712345671)) : null;
+
+        var data = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate).Extract(text, invoice);
+
+        Assert.Equal($"{expected} {CurrentDate:yyyy-MM-dd}", data.GetFileName(CurrentDate));
+    }
+
+    [Theory]
+    [InlineData("OSPECON OBRA SOCIAL DEL PERSONAL DE LA", "OSPECON")]
+    [InlineData("OBRA SOCIAL DEL PERSONAL DE LA", "OBRA SOCIAL DEL PERSONAL")]
+    public void IncompleteHealthInsurerNames(string text, string expected)
+    {
+        var data = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate).Extract(text);
+        Assert.Equal(expected, data.HealthInsurer);
     }
 
     internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "")

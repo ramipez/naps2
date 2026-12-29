@@ -93,7 +93,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex CompanyNameEnd = new(
         @"\t|\s{3,}|\||;|(?<!\w)(?:DOMICILIO|CONDICION|CUIT|C\.U\.I\.T|DNI|FECHA|LOCALIDAD|TEL|TELEFONO|PERIODO)(?!\w)");
 
-    private static readonly Regex InsurerNameEnd = new(@"\s+DE\s+LA\s+REP(?:UBLICA(?:\s+ARGENTINA)?)?\.?$");
+    private static readonly Regex InsurerNameEnd = new(
+        @"\s+DE\s+LA\s+REP(?:UBLICA(?:\s+ARGENTINA)?)?\.?$|(?:\s+(?:DEL?|LA|LAS|LOS|EL|Y|E))+$");
 
     private static readonly Regex NoInsurer = new(@"^(?:NO|NINGUNA|SIN|PARTICULAR|S/)(?!\w)");
 
@@ -106,7 +107,18 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     [
         "PROVINCIA", "PCIA", "PROV", "SECRETARIA", "SUBSECRETARIA", "DIRECCION", "HOSPITAL", "INTENDENCIA", "HONORABLE",
         "CUIT", "CALLE", "AV", "AVENIDA", "TEL", "FECHA", "DEPARTAMENTO", "PARTIDO", "DECRETO", "ORDENANZA", "EXPEDIENTE",
-        "CP", "REPUBLICA", "ARGENTINA", "AREA", "CENTRO", "OFICINA", "OBRA", "DNI", "DOMICILIO"
+        "CP", "REPUBLICA", "ARGENTINA", "AREA", "CENTRO", "OFICINA", "OBRA", "DNI", "DOMICILIO",
+        "COD", "CODIGO", "FACTURA", "NOTA", "RECIBO", "ORIGINAL", "DUPLICADO", "TRIPLICADO", "PUNTO", "COMP", "RAZON",
+        "INGRESOS", "CONDICION", "PERIODO", "APELLIDO"
+    ];
+
+    // Words that aren't the name of a town by themselves, so the name must have something else after them
+    private static readonly HashSet<string> IncompleteTownNames =
+    [
+        "DE", "DEL", "LA", "LAS", "LOS", "EL", "VILLA", "SAN", "SANTA", "SANTO", "GENERAL", "CORONEL", "TENIENTE",
+        "COMANDANTE", "PRESIDENTE", "ALMIRANTE", "CAPITAN", "SARGENTO", "DOCTOR", "INGENIERO", "GOBERNADOR", "INTENDENTE",
+        "COLONIA", "PUERTO", "PUEBLO", "ESTACION", "MONTE", "RIO", "ARROYO", "LAGUNA", "CAÑADA", "VALLE", "ALTA", "ALTO",
+        "BAJO", "ALDEA", "NUEVA", "BUENA", "BELL", "MAR", "TRES", "JUAN", "JOSE", "MARCOS", "CARLOS", "ADELIA", "JESUS"
     ];
 
     private static readonly Dictionary<string, string> TownAbbreviations = new()
@@ -170,10 +182,15 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             }
         }
 
+        // The CUITs in the user's lists are exact, so they have priority over the names in the text
+        var allCuits = new[] { invoice?.IssuerCuit, invoice?.RecipientId }.WhereNotNull()
+            .Concat(cuits.Select(x => x.Replace("-", ""))).ToList();
+        insurer = FindByCuit(keywords.HealthInsurers, allCuits) ?? insurer;
+
         var invoiceDate = invoice?.Date ?? FindInvoiceDate(folded);
         return new DocumentData
         {
-            Town = FindTown(text, folded),
+            Town = FindByCuit(keywords.Towns, allCuits) ?? FindTown(text, folded),
             // This part of the name is often cut off, so it's removed to always have the same name
             HealthInsurer = insurer == null ? null : InsurerNameEnd.Replace(insurer, ""),
             PersonSurname = personName?.Surname,
@@ -192,45 +209,66 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         };
     }
 
+    private static string? FindByCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords, IEnumerable<string> cuits) =>
+        cuits.Select(cuit => keywords.FirstOrDefault(x => x.Cuits.Contains(cuit))?.Name).FirstOrDefault(x => x != null);
+
     private string? FindTown(string text, string folded)
     {
         return FindLabelled(TownLabel) ?? FindKeyword(keywords.Towns, text, folded) ?? FindLabelled(LocationLabel);
 
         string? FindLabelled(Regex label)
         {
-            foreach (Match match in label.Matches(folded))
-            {
-                int start = match.Index + match.Length;
-                var town = ReadTown(text.Substring(start));
-                if (town != null)
-                {
-                    return FindKeyword(keywords.Towns, town, town) ?? town;
-                }
-            }
-            return null;
+            var towns = label.Matches(folded).Select(x => ReadTown(text.Substring(x.Index + x.Length)))
+                .OfType<(string Name, bool CanBeIncomplete)>().ToList();
+            var known = towns.Select(x => FindKeyword(keywords.Towns, x.Name, x.Name)).FirstOrDefault(x => x != null);
+            if (known != null) return known;
+            if (towns.Count == 0) return null;
+
+            // Titles are often split in several lines (e.g. "MUNICIPALIDAD DE VILLA / NUEVA"), so if the first name could be
+            // incomplete we look for the full name in the rest of the document
+            var (name, canBeIncomplete) = towns[0];
+            var fullName = towns.Select(x => x.Name).FirstOrDefault(x => x.StartsWith(name + " "));
+            return canBeIncomplete && fullName != null ? fullName : name;
         }
     }
 
-    private static string? ReadTown(string text)
+    /// <summary>
+    /// Reads the town at the start of the text. CanBeIncomplete is true if the name could continue in another line.
+    /// </summary>
+    private static (string Name, bool CanBeIncomplete)? ReadTown(string text)
     {
-        var words = new List<string>();
-        foreach (var token in Tokenize(FirstLine(text)))
+        var lines = text.TrimStart().Split('\n');
+        var (words, isWholeLine) = ReadTownWords(lines[0]);
+        if (isWholeLine && words.Count > 0 && lines.Length > 1 && IncompleteTownNames.Contains(words[words.Count - 1]))
         {
-            var word = TextFolding.Fold(token).Trim('.', ',', ';', ':', '"', '\'', '(', ')', '-');
-            bool isNumber = words.Count == 0 && word.Length <= 2 && word.All(char.IsDigit); // E.g. "25 de Mayo"
-            if (word == "" || TownStopWords.Contains(word) || !isNumber && !word.All(char.IsLetter)) break;
-            // In normal sentences the name ends at the first word in lowercase
-            if (char.IsLower(token.TrimStart('"', '\'', '(')[0]) && !Connectors.Contains(word)) break;
-            bool isAbbreviation = TownAbbreviations.TryGetValue(word, out var fullWord);
-            words.Add(fullWord ?? word);
-            if (words.Count == 6 || !isAbbreviation && !char.IsLetterOrDigit(token[token.Length - 1])) break;
+            // The rest of the name must be on the next line
+            words.AddRange(ReadTownWords(lines[1]).Words);
         }
+        bool canBeIncomplete = isWholeLine || words.Count > 0 && IncompleteTownNames.Contains(words[words.Count - 1]);
         while (words.Count > 0 && Connectors.Contains(words[words.Count - 1]))
         {
             words.RemoveAt(words.Count - 1);
         }
         var town = string.Join(" ", words);
-        return town.Any(char.IsLetter) && town.Length > 2 ? town : null;
+        return town.Any(char.IsLetter) && town.Length > 2 ? (town, canBeIncomplete) : null;
+    }
+
+    private static (List<string> Words, bool IsWholeLine) ReadTownWords(string line)
+    {
+        var words = new List<string>();
+        foreach (var token in Tokenize(line.Trim()))
+        {
+            var word = TextFolding.Fold(token).Trim('.', ',', ';', ':', '"', '\'', '(', ')', '-');
+            bool isNumber = words.Count == 0 && word.Length <= 2 && word.All(char.IsDigit); // E.g. "25 de Mayo"
+            if (word.Length == 0 || TownStopWords.Contains(word)) return (words, false);
+            if (!isNumber && (word.Length == 1 || !word.All(char.IsLetter))) return (words, false);
+            // In normal sentences the name ends at the first word in lowercase
+            if (char.IsLower(token.TrimStart('"', '\'', '(')[0]) && !Connectors.Contains(word)) return (words, false);
+            bool isAbbreviation = TownAbbreviations.TryGetValue(word, out var fullWord);
+            words.Add(fullWord ?? word);
+            if (words.Count == 6 || !isAbbreviation && !char.IsLetterOrDigit(token[token.Length - 1])) return (words, false);
+        }
+        return (words, true);
     }
 
     private string? FindHealthInsurer(string text, string folded)
@@ -247,7 +285,10 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         var name = fullName.Success ? ReadCompanyName(text, fullName.Index) : null;
         if (name != null)
         {
-            var known = FindKeyword(keywords.HealthInsurers, name, TextFolding.Fold(name));
+            // The acronym can be before the full name, e.g. "OSPECON OBRA SOCIAL DEL PERSONAL DE LA CONSTRUCCION"
+            int lineStart = fullName.Index == 0 ? 0 : text.LastIndexOf('\n', fullName.Index - 1) + 1;
+            var nameWithAcronym = text.Substring(lineStart, fullName.Index - lineStart) + name;
+            var known = FindKeyword(keywords.HealthInsurers, nameWithAcronym, TextFolding.Fold(nameWithAcronym));
             if (known != null) return known;
             // A line in uppercase is the actual name, but otherwise it can be a sentence that mentions other things too
             if (!name.Any(char.IsLower)) return name;
@@ -551,8 +592,6 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static string Digits(string value) => new(value
         .Select(c => c switch { 'O' => '0', 'I' or 'L' => '1', _ => c })
         .Where(c => c is >= '0' and <= '9').ToArray());
-
-    private static string FirstLine(string text) => text.TrimStart().Split('\r', '\n')[0];
 
     private static string[] Tokenize(string text) => text.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
 
