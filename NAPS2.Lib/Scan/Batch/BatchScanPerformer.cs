@@ -294,7 +294,7 @@ public class BatchScanPerformer : IBatchScanPerformer
                     if (NameManager.NeedsDocumentName(_savePath!))
                     {
                         var documents = await new DocumentRecognizer(_pdfExporter.ScanningContext)
-                            .Recognize(images, _config.DefaultOcrParams(), false, _cancelToken);
+                            .Recognize(images, _config.DefaultOcrParams(), false, saveParams.DateTime, _cancelToken);
                         foreach (var document in documents)
                         {
                             _cancelToken.ThrowIfCancellationRequested();

@@ -31,10 +31,14 @@ public record DocumentData
     public string? PersonDni { get; init; }
 
     /// <summary>
-    /// The issue date of the invoice, or null if the document isn't an invoice. If there are several invoices this is the
-    /// date of the latest one.
+    /// The issue date of the invoice, or null if the document isn't an invoice.
     /// </summary>
     public DateTime? InvoiceDate { get; init; }
+
+    /// <summary>
+    /// The date the invoice was received by or presented to the recipient (e.g. from a stamp), or null if there isn't one.
+    /// </summary>
+    public DateTime? ReceptionDate { get; init; }
 
     public IReadOnlyList<string> Dnis { get; init; } = [];
 
@@ -60,12 +64,13 @@ public record DocumentData
     /// "TOWN-SURNAME-NAME-DNI" if the document is about a single person,
     /// "TOWN-HEALTH INSURER" if it isn't and a health insurer was recognized, or
     /// "TOWN" if neither was recognized.
-    /// For invoices, the issue date is added at the end as " yyyy-MM-dd".
+    /// The date is added at the end as " yyyy-MM-dd". It's the reception date for invoices, or the issue date if there's
+    /// no reception date, or otherwise the current date.
     /// </summary>
-    public string GetFileName() => AddInvoiceDate(GetFileNameWithoutDate());
+    public string GetFileName(DateTime currentDate) => AddDate(GetFileNameWithoutDate(), currentDate);
 
-    internal string AddInvoiceDate(string name) =>
-        InvoiceDate == null ? name : $"{name} {InvoiceDate.Value:yyyy-MM-dd}";
+    internal string AddDate(string name, DateTime currentDate) =>
+        $"{name} {ReceptionDate ?? InvoiceDate ?? currentDate:yyyy-MM-dd}";
 
     internal string GetFileNameWithoutDate()
     {

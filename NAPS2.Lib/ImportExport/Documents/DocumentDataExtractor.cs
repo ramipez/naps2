@@ -6,7 +6,7 @@ namespace NAPS2.ImportExport.Documents;
 /// Extracts data from the text of Argentine administrative and health documents. This is based on labels
 /// (e.g. "Apellido y Nombre:"), known names, and check digits, as the text comes from OCR and has no reliable layout.
 /// </summary>
-public class DocumentDataExtractor(DocumentKeywords keywords)
+public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDate)
 {
     // OCR commonly confuses these letters with digits
     private const string D = "[0-9OIL]";
@@ -28,6 +28,17 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
 
     private static readonly Regex InvoiceDateLabel = new(
         @"(?<!\w)FECHA\s+(?:DE\s+)?(?:LA\s+)?(?:EMISION|FACTURA|COMPROBANTE)[ \t]*[:.\-]*[ \t]*(?=\d)");
+
+    // Usually from a stamp
+    private static readonly Regex ReceptionLabel = new(
+        @"(?<!\w)(?:FECHA\s+(?:DE\s+)?(?:LA\s+)?(?:RECEPCION|PRESENTACION|RECIBIDO|INGRESO)|RECIBID[OA]|RECEPCIONAD[OA]|" +
+        @"PRESENTAD[OA]|RECEPCION|MESA\s+(?:GENERAL\s+)?DE\s+ENTRADAS?)(?!\w)");
+
+    private static readonly Regex OtherDateLabel =
+        new(@"(?<!\w)(?:EMISION|VTO|VENCIMIENTO|VENCE|PERIODO|NACIMIENTO|INICIO|HASTA)(?!\w)");
+
+    private static readonly Regex StampDatePattern = new(
+        @"(?<!\d)(\d{1,2})[ \-/.]*(?:DE\s+)?(ENE|FEB|MAR|ABR|MAY|JUN|JUL|AGO|SEP|SET|OCT|NOV|DIC)[A-Z]*[ \-/.]*(?:DEL?\s+)?(\d{4}|\d{2})(?!\d)");
 
     private static readonly Regex DateLabel = new(@"(?<!\w)FECHA[ \t]*:[ \t]*(?=\d)");
 
@@ -157,6 +168,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             }
         }
 
+        var invoiceDate = invoice?.Date ?? FindInvoiceDate(folded);
         return new DocumentData
         {
             Town = FindTown(text, folded),
@@ -164,7 +176,10 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
             PersonSurname = personName?.Surname,
             PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
-            InvoiceDate = invoice?.Date ?? FindInvoiceDate(folded),
+            InvoiceDate = invoiceDate,
+            ReceptionDate = invoice != null || invoiceDate != null || InvoiceTitle.IsMatch(folded)
+                ? FindReceptionDate(folded, invoiceDate)
+                : null,
             Dnis = dniMatches.Select(x => x.Dni).Concat(personDni == null ? [] : [personDni]).Distinct().ToList(),
             Cuits = cuits,
             Cbus = cbus,
@@ -452,6 +467,40 @@ public class DocumentDataExtractor(DocumentKeywords keywords)
         int start = label.Index + label.Length;
         var match = NumericDatePattern.Match(folded, start);
         return match.Success && match.Index == start ? ParseNumericDate(match) : null;
+    }
+
+    private DateTime? FindReceptionDate(string folded, DateTime? invoiceDate)
+    {
+        const int maxDistance = 60;
+
+        foreach (Match label in ReceptionLabel.Matches(folded))
+        {
+            int start = label.Index + label.Length;
+            var after = folded.Substring(start, Math.Min(maxDistance, folded.Length - start));
+            var otherLabel = OtherDateLabel.Match(after);
+            if (otherLabel.Success) after = after.Substring(0, otherLabel.Index);
+            var date = NumericDatePattern.Matches(after).Select(x => (x.Index, Date: ParseNumericDate(x)))
+                .Concat(FindStampDates(after)).OrderBy(x => x.Index).Select(x => x.Date).FirstOrDefault(IsPossible);
+            if (date != null) return date;
+
+            // Stamps can also have the date above the text. Other dates in the invoice are normally numeric, so we only
+            // consider the format used by stamps.
+            int beforeStart = Math.Max(0, label.Index - maxDistance);
+            date = FindStampDates(folded.Substring(beforeStart, label.Index - beforeStart))
+                .Select(x => x.Date).LastOrDefault(IsPossible);
+            if (date != null) return date;
+        }
+        return null;
+
+        // This avoids using dates with OCR errors
+        bool IsPossible(DateTime? date) =>
+            date != null && date <= currentDate.Date && (invoiceDate == null || date >= invoiceDate);
+
+        static IEnumerable<(int Index, DateTime? Date)> FindStampDates(string text) =>
+            StampDatePattern.Matches(text).Select(x => (x.Index, ParseDate(
+                int.Parse(x.Groups[1].Value),
+                x.Groups[2].Value == "SET" ? 9 : Array.FindIndex(Months, m => m.StartsWith(x.Groups[2].Value)) + 1,
+                int.Parse(x.Groups[3].Value))));
     }
 
     private static List<DateTime> FindDates(string folded)

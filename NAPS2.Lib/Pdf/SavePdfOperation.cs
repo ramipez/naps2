@@ -88,7 +88,7 @@ internal class SavePdfOperation : OperationBase
                 if (needsDocumentName)
                 {
                     documents = await _documentRecognizer.Recognize(images, ocrParams, pdfSettings.SinglePagePdfs,
-                        new ProgressHandler(OnProgress, CancelToken));
+                        context.DateTime, new ProgressHandler(OnProgress, CancelToken));
                     imagesByFile = documents.Select(x => x.Images.ToArray()).ToArray();
                     singleFile = imagesByFile.Length == 1;
                     Status.CurrentProgress = 0;

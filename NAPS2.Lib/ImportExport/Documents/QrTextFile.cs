@@ -39,6 +39,7 @@ internal static class QrTextFile
         AddField("CBU", string.Join(", ", data.Cbus));
         AddField("Domicilio", string.Join(" / ", data.Addresses));
         AddField("Fecha de factura", data.InvoiceDate?.ToString("yyyy-MM-dd"));
+        AddField("Fecha de recepción", data.ReceptionDate?.ToString("yyyy-MM-dd"));
         AddField("Fechas", string.Join(", ", data.Dates.Select(x => x.ToString("yyyy-MM-dd"))));
         return text.ToString();
 

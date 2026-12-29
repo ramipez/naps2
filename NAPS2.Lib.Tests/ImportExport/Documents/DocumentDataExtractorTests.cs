@@ -7,16 +7,25 @@ namespace NAPS2.Lib.Tests.ImportExport.Documents;
 // All the data here is made up
 public class DocumentDataExtractorTests : ContextualTests
 {
+    private static readonly DateTime CurrentDate = new(2026, 12, 30, 15, 30, 0);
+
     private DocumentData Extract(string text, string towns = null)
     {
         if (towns != null)
         {
             File.WriteAllText(P(DocumentKeywords.TOWNS_FILE), towns);
         }
-        return new DocumentDataExtractor(DocumentKeywords.Load(FolderPath)).Extract(text);
+        return new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate).Extract(text);
     }
 
-    private string FileName(string text, string towns = null) => Extract(text, towns).GetFileName();
+    private string FileName(string text, string towns = null)
+    {
+        const string suffix = " 2026-12-30";
+        var name = Extract(text, towns).GetFileName(CurrentDate);
+        // Without an invoice the name has the current date
+        Assert.EndsWith(suffix, name);
+        return name.Substring(0, name.Length - suffix.Length);
+    }
 
     [Fact]
     public void PersonForm()
@@ -31,7 +40,7 @@ public class DocumentDataExtractorTests : ContextualTests
             CBU: 0140999 8 0123456789012 6
             Se firma a los 5 días del mes de marzo de 2026
             """);
-        Assert.Equal("GENERAL PUEYRREDON-PEREZ GOMEZ-JUAN IGNACIO-12345678", data.GetFileName());
+        Assert.Equal("GENERAL PUEYRREDON-PEREZ GOMEZ-JUAN IGNACIO-12345678 2026-12-30", data.GetFileName(CurrentDate));
         Assert.Equal("OSDE", data.HealthInsurer);
         Assert.Equal(["20-12345678-6"], data.Cuits);
         Assert.Equal(["Calle Falsa 123, 2° B"], data.Addresses);
@@ -110,7 +119,7 @@ public class DocumentDataExtractorTests : ContextualTests
     public void FileNameHasNoPathCharacters()
     {
         var data = new DocumentData { Town = @"..\..\A/B:C", HealthInsurer = "$(n) %TEMP%" };
-        Assert.Equal("A B C-N TEMP", data.GetFileName());
+        Assert.Equal("A B C-N TEMP 2026-12-30", data.GetFileName(CurrentDate));
     }
 
     [Fact]
@@ -153,23 +162,34 @@ public class DocumentDataExtractorTests : ContextualTests
     public void Invoice(int recipientType, long recipient, string name, string expected)
     {
         var invoice = InvoiceQrCode.Decode(CreateInvoiceQr(1, recipientType, recipient, "2026-12-29"));
-        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath));
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
         foreach (var format in new[] { INVOICE_PDF_TEXT, INVOICE_OCR_TEXT })
         {
             var data = extractor.Extract(string.Format(format, name), invoice);
-            Assert.Equal($"TANDIL-{expected} 2026-12-29", data.GetFileName());
+            Assert.Equal($"TANDIL-{expected} 2026-12-29", data.GetFileName(CurrentDate));
         }
     }
 
     [Theory]
-    [InlineData("Fecha de Emisión: 03/11/2026\nFecha de Vto. para el pago: 13/11/2026", " 2026-11-03")]
-    [InlineData("Factura B\nFecha: 03-11-26", " 2026-11-03")]
-    [InlineData("Fecha: 03/11/2026", "")]
-    [InlineData("Fecha de Emisión:\n01/09/2026 31/10/2026", "")]
-    [InlineData("Fecha de nacimiento: 03/11/1980", "")]
-    public void InvoiceDate(string text, string expected)
+    [InlineData("Fecha de Emisión: 03/11/2026\nFecha de Vto. para el pago: 13/11/2026", "2026-11-03")]
+    [InlineData("Factura B\nFecha: 03-11-26", "2026-11-03")]
+    [InlineData("Fecha de Emisión: 03/11/2026\nRECIBIDO\n12 NOV 2026", "2026-11-12")]
+    [InlineData("Fecha de Emisión: 03/11/2026\n12 NOV. 2026\nRECIBIDO", "2026-11-12")]
+    [InlineData("Fecha de Emisión: 03/11/2026\nMESA DE ENTRADAS N° 123 Fecha: 12/11/26", "2026-11-12")]
+    [InlineData("Fecha de presentación: 12/11/2026\nFecha de Emisión: 03/11/2026", "2026-11-12")]
+    // Reception before the issue date or in the future must be an error
+    [InlineData("Fecha de Emisión: 03/11/2026\nRecibido: 12/11/2006", "2026-11-03")]
+    [InlineData("Fecha de Emisión: 03/11/2026\nRecibido: 12/11/2028", "2026-11-03")]
+    [InlineData("Fecha de Emisión: 03/11/2026\nRecibido conforme\nVto. 13/11/2026", "2026-11-03")]
+    // No recognized dates
+    [InlineData("Factura B\nFecha de Emisión:\n01/09/2026 31/10/2026", "2026-12-30")]
+    // Not an invoice
+    [InlineData("Fecha: 03/11/2026\nRecibido: 12/11/2026", "2026-12-30")]
+    [InlineData("Fecha de nacimiento: 03/11/1980", "2026-12-30")]
+    public void NameDate(string text, string expected)
     {
-        Assert.Equal($"TANDIL-OSDE{expected}", FileName($"Municipalidad de Tandil\nObra Social: OSDE\n{text}"));
+        var data = Extract($"Municipalidad de Tandil\nObra Social: OSDE\n{text}");
+        Assert.Equal($"TANDIL-OSDE {expected}", data.GetFileName(CurrentDate));
     }
 
     internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "")

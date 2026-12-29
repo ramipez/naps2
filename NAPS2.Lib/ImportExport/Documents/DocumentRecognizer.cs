@@ -23,11 +23,11 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     /// images to a PDF with the same parameters doesn't need to do it again.
     /// </summary>
     public async Task<List<RecognizedDocument>> Recognize(ICollection<ProcessedImage> images, OcrParams ocrParams,
-        bool separatePages, ProgressHandler progress)
+        bool separatePages, DateTime currentDate, ProgressHandler progress)
     {
         return await Task.Run(async () =>
         {
-            var extractor = new DocumentDataExtractor(getKeywords());
+            var extractor = new DocumentDataExtractor(getKeywords(), currentDate);
             var cancelToken = progress.CancelToken;
             int pagesDone = 0;
             var tasks = new List<Task<Page>>();
@@ -82,9 +82,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 return results.Select(x =>
                 {
                     // The invoices that are combined can have different dates, so we use the latest one
-                    var data = ExtractAll(x.Pages) with { InvoiceDate = x.Pages.Max(page => page.Data.InvoiceDate) };
+                    var data = ExtractAll(x.Pages) with
+                    {
+                        InvoiceDate = x.Pages.Max(page => page.Data.InvoiceDate),
+                        ReceptionDate = x.Pages.Max(page => page.Data.ReceptionDate)
+                    };
                     return new RecognizedDocument(
-                        data.AddInvoiceDate(x.Name),
+                        data.AddDate(x.Name, currentDate),
                         x.Pages.Select(page => page.Image).ToList(),
                         data,
                         x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList());
