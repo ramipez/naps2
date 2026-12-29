@@ -93,6 +93,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex CompanyNameEnd = new(
         @"\t|\s{3,}|\||;|(?<!\w)(?:DOMICILIO|CONDICION|CUIT|C\.U\.I\.T|DNI|FECHA|LOCALIDAD|TEL|TELEFONO|PERIODO)(?!\w)");
 
+    private static readonly Regex InsurerNameEnd = new(@"\s+DE\s+LA\s+REP(?:UBLICA(?:\s+ARGENTINA)?)?\.?$");
+
     private static readonly Regex NoInsurer = new(@"^(?:NO|NINGUNA|SIN|PARTICULAR|S/)(?!\w)");
 
     private static readonly Regex AddressLabel = new(
@@ -172,7 +174,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         return new DocumentData
         {
             Town = FindTown(text, folded),
-            HealthInsurer = insurer,
+            // This part of the name is often cut off, so it's removed to always have the same name
+            HealthInsurer = insurer == null ? null : InsurerNameEnd.Replace(insurer, ""),
             PersonSurname = personName?.Surname,
             PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
