@@ -139,6 +139,20 @@ public class BatchScanPerformerTests : ContextualTests
     }
 
     [Fact]
+    public async Task MultipleFiles_PerPage_Pdf_DocumentPlaceholder()
+    {
+        var date = DateTime.Now.ToString("yyyy-MM-dd");
+
+        // OCR is disabled so nothing is recognized
+        await Run(BatchOutputType.MultipleFiles, SaveSeparator.FilePerPage, P("$(doc).pdf"),
+            [ImageResources.dog, ImageResources.dog_gray]);
+
+        Assert.Equal(2, Folder.GetFiles().Length);
+        PdfAsserts.AssertImages(P($"SIN PUEBLO {date}.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P($"SIN PUEBLO {date}.1.pdf"), ImageResources.dog_gray);
+    }
+
+    [Fact]
     public async Task MultipleFiles_PerPage_Pdf_NoPlaceholder()
     {
         await Run(BatchOutputType.MultipleFiles, SaveSeparator.FilePerPage, P("test.pdf"),

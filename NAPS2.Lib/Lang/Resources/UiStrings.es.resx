@@ -564,6 +564,12 @@
   <data name="AutoIncrementing2Digit" xml:space="preserve">
     <value>Número autoincremental (2 dígitos)</value>
   </data>
+  <data name="DocumentPlaceholder" xml:space="preserve">
+    <value>Pueblo, obra social o persona, y fecha (solo PDF)</value>
+  </data>
+  <data name="RecognizingDocument" xml:space="preserve">
+    <value>Reconociendo documento...</value>
+  </data>
   <data name="AutoIncrementing1Digit" xml:space="preserve">
     <value>Número autoincremental (1 dígitos)</value>
   </data>

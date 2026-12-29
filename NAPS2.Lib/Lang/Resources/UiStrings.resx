@@ -536,6 +536,9 @@ Or click and drag to draw a line aligned with the page (vertically or horizontal
   <data name="DocumentCorrection" xml:space="preserve">
     <value>Document Correction</value>
   </data>
+  <data name="DocumentPlaceholder" xml:space="preserve">
+    <value>Town, health insurer or person, and date (PDF only)</value>
+  </data>
   <data name="Donate" xml:space="preserve">
     <value>Donate</value>
   </data>
@@ -1127,6 +1130,9 @@ If your scanner doesn't support "Duplex" scanning, follow these instructions:
   </data>
   <data name="RedoFormat" xml:space="preserve">
     <value>Redo {0}</value>
+  </data>
+  <data name="RecognizingDocument" xml:space="preserve">
+    <value>Recognizing document...</value>
   </data>
   <data name="RememberTheseSettings" xml:space="preserve">
     <value>Remember these settings</value>

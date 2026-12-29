@@ -32,6 +32,27 @@ internal static class BarcodeDetector
         var result = reader.Decode(image);
         return new Barcode(true, result != null, result?.Text);
     }
+
+    /// <summary>
+    /// Gets the text of all the QR codes in the image.
+    /// </summary>
+    public static IReadOnlyList<string> DetectQrCodes(IMemoryImage image)
+    {
+        var reader = new BarcodeReader<IMemoryImage>(x => new MemoryImageLuminanceSource(x))
+        {
+            Options = new DecodingOptions
+            {
+                TryHarder = true,
+                PossibleFormats = [BarcodeFormat.QR_CODE]
+            }
+        };
+        var results = reader.DecodeMultiple(image);
+        if (results == null && reader.Decode(image) is { } single)
+        {
+            results = [single];
+        }
+        return results?.Select(x => x.Text).Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList() ?? [];
+    }
     
     private class MemoryImageLuminanceSource : LuminanceSource
     {

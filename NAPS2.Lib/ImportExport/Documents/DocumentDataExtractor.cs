@@ -1,0 +1,397 @@
+using System.Text.RegularExpressions;
+
+namespace NAPS2.ImportExport.Documents;
+
+/// <summary>
+/// Extracts data from the text of Argentine administrative and health documents. This is based on labels
+/// (e.g. "Apellido y Nombre:"), known names, and check digits, as the text comes from OCR and has no reliable layout.
+/// </summary>
+public class DocumentDataExtractor(DocumentKeywords keywords)
+{
+    // OCR commonly confuses these letters with digits
+    private const string D = "[0-9OIL]";
+
+    private const string DNI_LABEL =
+        @"(?<!\w)(?:D\.?\s?N\.?\s?I|L\.?\s?[EC]|DOCUMENTO(?:\s+NACIONAL\s+DE\s+IDENTIDAD)?|DOC)(?!\w)\.?";
+
+    private static readonly Regex DniPattern = new(
+        DNI_LABEL + @"\s*(?:TIPO\s*)?(?:Y\s*)?(?:DNI)?\s*(?:N(?:UMERO|UM|RO|O)?\.?\s?[°º*]?\.?)?\s*[:.\-]*\s*" +
+        $@"({D}{{1,2}}[.,\s]?{D}{{3}}[.,\s]?{D}{{3}})(?!\w)");
+
+    private static readonly Regex CuitPattern = new(
+        @"(?<!\d)(2[034567]|3[034])[-–\s.]{0,3}(\d{2}\.?\d{3}\.?\d{3})[-–\s.]{0,3}(\d)(?!\d)");
+
+    private static readonly Regex CbuPattern = new(@"(?<!\d)(?:\d[ \-.]?){21}\d(?!\d)");
+
+    private static readonly Regex NumericDatePattern = new(
+        @"(?<![\d/\-.])(?:(?<d>\d{1,2})\s?([/\-.])\s?(?<m>\d{1,2})\s?\1\s?(?<y>\d{4}|\d{2})|(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2}))(?![\d/\-]|\.\d)");
+
+    private static readonly string[] Months =
+    [
+        "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE",
+        "DICIEMBRE"
+    ];
+
+    private static readonly Regex WrittenDatePattern = new(
+        $@"(?<!\d)(\d{{1,2}})\s+(?:DIAS\s+)?(?:DEL?\s+)?(?:MES\s+DE\s+)?({string.Join("|", Months)}|SETIEMBRE)\s+(?:DEL?\s+)?(?:AÑO\s+)?(\d{{4}})(?!\d)");
+
+    // Where a value ends when there are several fields on the same line
+    private static readonly Regex NextFieldPattern = new(
+        @"\t|\s{3,}|\||;|(?<!\w)(?:" +
+        @"D\.?N\.?I|C\.?U\.?I\.?[TL]|C\.?B\.?U|DOC(?:UMENTO)?|DOMICILIO|DIRECCION|LOCALIDAD|PARTIDO|PROVINCIA|PCIA|" +
+        @"FECHA|TEL(?:EFONO)?|CEL(?:ULAR)?|OBRA\s+SOCIAL|COBERTURA|PREPAGA|PLAN|(?:NRO|N[°º])|NUMERO|AFILIAD[OA]|CREDENCIAL|" +
+        @"BENEFICIARI[OA]|PACIENTE|APELLIDOS?|NOMBRES?|EDAD|SEXO|C\.?P|E-?MAIL|CORREO|NACIONALIDAD|ESTADO\s+CIVIL|" +
+        @"DIAGNOSTICO|HISTORIA|LEGAJO|CONDICION" +
+        @")(?!\w)");
+
+    private static readonly Regex SurnameFirstLabel =
+        new(@"(?<!\w)APELLIDOS?\s*(?:\(S\)\s*)?(?:Y|E|,|/|-)\s*NOMBRES?(?:\s*\(S\))?(?!\w)[ ]*[:.\-]*");
+
+    private static readonly Regex NameFirstLabel =
+        new(@"(?<!\w)NOMBRES?\s*(?:\(S\)\s*)?(?:Y|E|,|/|-)\s*APELLIDOS?(?:\s*\(S\))?(?!\w)[ ]*[:.\-]*");
+
+    private static readonly Regex SurnameLabel = new(@"(?<!\w)APELLIDOS?\s*(?:\(S\))?\s*:");
+
+    private static readonly Regex NameLabel = new(@"(?<!\w)NOMBRES?\s*(?:\(S\))?\s*:");
+
+    private static readonly Regex PersonLabel = new(
+        @"(?<!\w)(?:PACIENTE|AFILIAD[OA]|BENEFICIARI[OA]|TITULAR|SOLICITANTE|NOMBRE(?:\s+COMPLETO)?|SEÑORE?S?A?(?:\(A\))?)\s*:");
+
+    private static readonly Regex TownLabel = new(
+        @"(?<!\w)(?:MUNICIPALIDAD|MUNICIPIO|COMUNA)\s+DEL?\s+(?:LA\s+(?:CIUDAD|LOCALIDAD)\s+DE\s+)?");
+
+    private static readonly Regex LocationLabel =
+        new(@"(?<!\w)(?:LOCALIDAD|CIUDAD|PARTIDO|MUNICIPIO)\s*:\s*|(?<!\w)(?:PARTIDO|LOCALIDAD|CIUDAD)\s+DE\s+");
+
+    private static readonly Regex InsurerLabel = new(
+        @"(?<!\w)(?:OBRA\s+SOCIAL(?:\s*/\s*PREPAGA)?|O\.\s?SOCIAL|COBERTURA(?:\s+(?:MEDICA|SOCIAL))?|PREPAGA|O\.\s?S\.?)\s*:");
+
+    private static readonly Regex InsurerFullName = new(@"(?<!\w)OBRA\s+SOCIAL\s+(?=(?:DEL?|PARA)\s)");
+
+    private static readonly Regex NoInsurer = new(@"^(?:NO|NINGUNA|SIN|PARTICULAR|S/)(?!\w)");
+
+    private static readonly Regex AddressLabel = new(
+        @"(?<!\w)(?:(?:DOMICILIO|DIRECCION)(?:\s+(?:REAL|LEGAL|FISCAL|PARTICULAR|COMERCIAL|POSTAL))?\s*:|DOMICILIO\s+EN\s|DOMICILIAD[OA]\s+EN\s)");
+
+    private static readonly HashSet<string> Connectors = ["DE", "DEL", "LA", "LAS", "LOS", "EL"];
+
+    private static readonly HashSet<string> TownStopWords =
+    [
+        "PROVINCIA", "PCIA", "PROV", "SECRETARIA", "SUBSECRETARIA", "DIRECCION", "HOSPITAL", "INTENDENCIA", "HONORABLE",
+        "CUIT", "CALLE", "AV", "AVENIDA", "TEL", "FECHA", "DEPARTAMENTO", "PARTIDO", "DECRETO", "ORDENANZA", "EXPEDIENTE",
+        "CP", "REPUBLICA", "ARGENTINA", "AREA", "CENTRO", "OFICINA", "OBRA", "DNI", "DOMICILIO"
+    ];
+
+    private static readonly Dictionary<string, string> TownAbbreviations = new()
+    {
+        { "GRAL", "GENERAL" }, { "CNEL", "CORONEL" }, { "STA", "SANTA" }, { "STO", "SANTO" }, { "TTE", "TENIENTE" },
+        { "CTE", "COMANDANTE" }, { "CDTE", "COMANDANTE" }, { "PTE", "PRESIDENTE" }, { "ALTE", "ALMIRANTE" }
+    };
+
+    private static readonly HashSet<string> Titles =
+        ["SR", "SRA", "SRTA", "SEÑOR", "SEÑORA", "DON", "DOÑA", "DR", "DRA", "LIC", "ING"];
+
+    public DocumentData Extract(string text)
+    {
+        var folded = TextFolding.Fold(text);
+
+        var cbus = CbuPattern.Matches(folded).Select(x => Digits(x.Value)).Where(IsValidCbu).Distinct().ToList();
+        var cuits = CuitPattern.Matches(folded).Select(x => Digits(x.Value)).Where(IsValidCuit)
+            .Select(x => $"{x.Substring(0, 2)}-{x.Substring(2, 8)}-{x.Substring(10)}").Distinct().ToList();
+        var dniMatches = DniPattern.Matches(folded)
+            .Select(x => (x.Index, Dni: Digits(x.Groups[1].Value).TrimStart('0')))
+            .Where(x => x.Dni.Length is 7 or 8).ToList();
+
+        var person = FindPerson(text, folded);
+        string? personDni = null;
+        if (dniMatches.Count > 0)
+        {
+            personDni = person == null
+                ? dniMatches[0].Dni
+                : dniMatches.FirstOrDefault(x => x.Index >= person.Value.Index, dniMatches[0]).Dni;
+        }
+        else
+        {
+            // The CUIT/CUIL of a person includes their DNI
+            var personalCuits = cuits.Where(x => x[0] == '2').ToList();
+            if (personalCuits.Count == 1)
+            {
+                personDni = personalCuits[0].Substring(3, 8).TrimStart('0');
+            }
+        }
+
+        return new DocumentData
+        {
+            Town = FindTown(text, folded),
+            HealthInsurer = FindHealthInsurer(text, folded),
+            PersonName = person?.Name,
+            PersonDni = personDni,
+            Dnis = dniMatches.Select(x => x.Dni).Concat(personDni == null ? [] : [personDni]).Distinct().ToList(),
+            Cuits = cuits,
+            Cbus = cbus,
+            Addresses = AddressLabel.Matches(folded).Select(x => GetValue(text, folded, x.Index + x.Length))
+                .Where(x => x != "").Distinct().ToList(),
+            Dates = FindDates(folded)
+        };
+    }
+
+    private string? FindTown(string text, string folded)
+    {
+        return FindLabelled(TownLabel) ?? FindKeyword(keywords.Towns, text, folded) ?? FindLabelled(LocationLabel);
+
+        string? FindLabelled(Regex label)
+        {
+            foreach (Match match in label.Matches(folded))
+            {
+                int start = match.Index + match.Length;
+                var town = ReadTown(text.Substring(start));
+                if (town != null)
+                {
+                    return FindKeyword(keywords.Towns, town, town) ?? town;
+                }
+            }
+            return null;
+        }
+    }
+
+    private static string? ReadTown(string text)
+    {
+        var words = new List<string>();
+        foreach (var token in Tokenize(FirstLine(text)))
+        {
+            var word = TextFolding.Fold(token).Trim('.', ',', ';', ':', '"', '\'', '(', ')', '-');
+            bool isNumber = words.Count == 0 && word.Length <= 2 && word.All(char.IsDigit); // E.g. "25 de Mayo"
+            if (word == "" || TownStopWords.Contains(word) || !isNumber && !word.All(char.IsLetter)) break;
+            // In normal sentences the name ends at the first word in lowercase
+            if (char.IsLower(token.TrimStart('"', '\'', '(')[0]) && !Connectors.Contains(word)) break;
+            bool isAbbreviation = TownAbbreviations.TryGetValue(word, out var fullWord);
+            words.Add(fullWord ?? word);
+            if (words.Count == 6 || !isAbbreviation && !char.IsLetterOrDigit(token[token.Length - 1])) break;
+        }
+        while (words.Count > 0 && Connectors.Contains(words[words.Count - 1]))
+        {
+            words.RemoveAt(words.Count - 1);
+        }
+        var town = string.Join(" ", words);
+        return town.Any(char.IsLetter) && town.Length > 2 ? town : null;
+    }
+
+    private string? FindHealthInsurer(string text, string folded)
+    {
+        var labelled = InsurerLabel.Matches(folded).Select(x => GetValue(text, folded, x.Index + x.Length))
+            .Where(x => x.Count(char.IsLetter) >= 3 && !NoInsurer.IsMatch(TextFolding.Fold(x))).ToList();
+        foreach (var value in labelled)
+        {
+            var known = FindKeyword(keywords.HealthInsurers, value, TextFolding.Fold(value), false);
+            if (known != null) return known;
+        }
+        if (labelled.Count > 0) return TextFolding.Fold(labelled[0]);
+        var keyword = FindKeyword(keywords.HealthInsurers, text, folded);
+        if (keyword != null) return keyword;
+        var fullName = InsurerFullName.Match(folded);
+        return fullName.Success
+            ? "OBRA SOCIAL " + TextFolding.Fold(GetValue(text, folded, fullName.Index + fullName.Length)).Split(',', '.')[0]
+            : null;
+    }
+
+    private static string? FindKeyword(IReadOnlyList<DocumentKeywords.Keyword> keywords, string text, string folded,
+        bool requireUpperAcronyms = true)
+    {
+        // Prefer the name that appears the most, and then the one that appears first
+        return keywords
+            .Select(x => (x.Name, Positions: x.Find(text, folded, requireUpperAcronyms).ToList()))
+            .Where(x => x.Positions.Count > 0)
+            .OrderByDescending(x => x.Positions.Count).ThenBy(x => x.Positions.Min()).ThenByDescending(x => x.Name.Length)
+            .Select(x => x.Name).FirstOrDefault();
+    }
+
+    private static (string Name, int Index)? FindPerson(string text, string folded)
+    {
+        return FindLabelled(SurnameFirstLabel, NameOrder.SurnameFirst)
+               ?? FindSeparateNames()
+               ?? FindLabelled(NameFirstLabel, NameOrder.NameFirst)
+               ?? FindLabelled(PersonLabel, NameOrder.Unknown)
+               ?? FindBeforeDni();
+
+        (string, int)? FindLabelled(Regex label, NameOrder order)
+        {
+            foreach (Match match in label.Matches(folded))
+            {
+                var name = NormalizeName(GetValue(text, folded, match.Index + match.Length), order);
+                if (name != null) return (name, match.Index);
+            }
+            return null;
+        }
+
+        (string, int)? FindSeparateNames()
+        {
+            var surnameLabel = SurnameLabel.Match(folded);
+            if (!surnameLabel.Success) return null;
+            var nameLabel = NameLabel.Match(folded, surnameLabel.Index);
+            if (!nameLabel.Success) nameLabel = NameLabel.Match(folded);
+            if (!nameLabel.Success) return null;
+            var surname = ReadNameWords(GetValue(text, folded, surnameLabel.Index + surnameLabel.Length));
+            var name = ReadNameWords(GetValue(text, folded, nameLabel.Index + nameLabel.Length));
+            if (surname.Count == 0 || name.Count == 0) return null;
+            return (JoinName(surname.Concat(name)), Math.Min(surnameLabel.Index, nameLabel.Index));
+        }
+
+        // E.g. "Juan Pérez, DNI 12.345.678"
+        (string, int)? FindBeforeDni()
+        {
+            foreach (Match match in DniPattern.Matches(folded))
+            {
+                int lineStart = match.Index == 0 ? 0 : text.LastIndexOf('\n', match.Index - 1) + 1;
+                var tokens = Tokenize(text.Substring(lineStart, match.Index - lineStart)).ToList();
+                var nameTokens = new List<string>();
+                for (int i = tokens.Count - 1; i >= 0 && nameTokens.Count < 5; i--)
+                {
+                    var token = tokens[i];
+                    var word = token.TrimEnd(',', '-', '–', '(');
+                    if (word == "" && nameTokens.Count == 0) continue;
+                    bool isName = word.Length > 1 && word.All(c => char.IsLetter(c) || c == '\'') &&
+                                  (char.IsUpper(word[0]) || Connectors.Contains(TextFolding.Fold(word)));
+                    if (!isName || Titles.Contains(TextFolding.Fold(word))) break;
+                    // Drop the comma just before the DNI, but not the one in "PÉREZ, Juan"
+                    nameTokens.Insert(0, nameTokens.Count == 0 ? word : token);
+                }
+                if (nameTokens.Count > 0 && nameTokens.Count == tokens.Count && lineStart > 0)
+                {
+                    nameTokens.InsertRange(0, GetNameStartFromPreviousLine(lineStart));
+                }
+                while (nameTokens.Count > 0 && char.IsLower(nameTokens[0][0])) nameTokens.RemoveAt(0);
+                var name = NormalizeName(string.Join(" ", nameTokens), NameOrder.Unknown);
+                if (name != null) return (name, lineStart);
+            }
+            return null;
+        }
+
+        // In normal sentences the name can be split between two lines. We only consider that if it's clear where the name
+        // starts (e.g. "... y el Sr. Juan"), as otherwise the previous line could be anything.
+        IEnumerable<string> GetNameStartFromPreviousLine(int lineStart)
+        {
+            var previousLine = text.Substring(0, lineStart - 1);
+            var tokens = Tokenize(previousLine.Substring(previousLine.LastIndexOf('\n') + 1).TrimEnd('\r'));
+            int title = Array.FindLastIndex(tokens, x => Titles.Contains(TextFolding.Fold(x).Trim('.', ',')));
+            var start = tokens.Skip(title + 1).ToList();
+            return title >= 0 && start.Count <= 4 && start.All(x => x.All(char.IsLetter)) ? start : [];
+        }
+    }
+
+    /// <summary>
+    /// Gets a name as "SURNAME NAME", or null if it doesn't look like a full name.
+    /// </summary>
+    private static string? NormalizeName(string value, NameOrder order)
+    {
+        int comma = value.IndexOf(',');
+        if (comma > 0)
+        {
+            var surname = ReadNameWords(value.Substring(0, comma));
+            var name = ReadNameWords(value.Substring(comma + 1));
+            if (surname.Count is > 0 and <= 3 && name.Count > 0) return JoinName(surname.Concat(name));
+            value = value.Substring(0, comma);
+        }
+
+        var words = ReadNameWords(value);
+        if (words.Count < 2) return null;
+        if (order == NameOrder.SurnameFirst) return JoinName(words);
+
+        // E.g. "Juan PÉREZ"
+        var upper = words.Where(x => !x.Any(char.IsLower)).ToList();
+        if (upper.Count > 0 && upper.Count < words.Count) return JoinName(upper.Concat(words.Except(upper)));
+
+        // Without other information, names in uppercase are usually from forms and lists that have the surname first
+        if (order == NameOrder.Unknown && upper.Count == words.Count) return JoinName(words);
+
+        int surnameStart = words.Count - 1;
+        while (surnameStart > 1 && Connectors.Contains(TextFolding.Fold(words[surnameStart - 1]))) surnameStart--;
+        return JoinName(words.Skip(surnameStart).Concat(words.Take(surnameStart)));
+    }
+
+    private static string JoinName(IEnumerable<string> words) => TextFolding.Fold(string.Join(" ", words));
+
+    private static List<string> ReadNameWords(string value)
+    {
+        var words = new List<string>();
+        foreach (var token in Tokenize(value))
+        {
+            var word = token.Trim('.', ',', ':', '-', '_');
+            if (words.Count == 0 && (word == "" || Titles.Contains(TextFolding.Fold(word)))) continue;
+            if (word == "" || !word.All(c => char.IsLetter(c) || c is '\'' or '-') || words.Count == 6) break;
+            words.Add(word);
+        }
+        return words;
+    }
+
+    /// <summary>
+    /// Gets the value of a field given the position after its label, which may be on the next line.
+    /// </summary>
+    private static string GetValue(string text, string folded, int start)
+    {
+        while (start < text.Length && text[start] is ' ' or '\t' or '_' or '.') start++;
+        if (start < text.Length && text[start] is '\r' or '\n')
+        {
+            while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
+        }
+        int end = text.IndexOf('\n', Math.Min(start, text.Length));
+        if (end == -1) end = text.Length;
+        var next = NextFieldPattern.Match(folded, start, end - start);
+        if (next.Success) end = next.Index;
+        return text.Substring(start, end - start).Trim(' ', '\r', '.', ',', '-', '_', ':', '(');
+    }
+
+    private static List<DateTime> FindDates(string folded)
+    {
+        var numeric = NumericDatePattern.Matches(folded).Select(x => (x.Index, Date: ParseDate(
+            int.Parse(x.Groups["d"].Value), int.Parse(x.Groups["m"].Value), int.Parse(x.Groups["y"].Value))));
+        var written = WrittenDatePattern.Matches(folded).Select(x => (x.Index, Date: ParseDate(
+            int.Parse(x.Groups[1].Value),
+            x.Groups[2].Value == "SETIEMBRE" ? 9 : Array.IndexOf(Months, x.Groups[2].Value) + 1,
+            int.Parse(x.Groups[3].Value))));
+        return numeric.Concat(written).OrderBy(x => x.Index).Select(x => x.Date).OfType<DateTime>().Distinct().ToList();
+    }
+
+    private static DateTime? ParseDate(int day, int month, int year)
+    {
+        if (year < 100) year += year > 50 ? 1900 : 2000;
+        if (year is < 1900 or > 2100 || month is < 1 or > 12) return null;
+        if (day < 1 || day > DateTime.DaysInMonth(year, month)) return null;
+        return new DateTime(year, month, day);
+    }
+
+    internal static bool IsValidCuit(string digits)
+    {
+        if (digits.Length != 11) return false;
+        int[] weights = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+        int check = 11 - weights.Select((w, i) => w * (digits[i] - '0')).Sum() % 11;
+        return check % 11 == digits[10] - '0';
+    }
+
+    internal static bool IsValidCbu(string digits)
+    {
+        return digits.Length == 22 && digits.Any(x => x != '0') &&
+               HasCheckDigit(digits.Substring(0, 8)) && HasCheckDigit(digits.Substring(8));
+
+        static bool HasCheckDigit(string block)
+        {
+            int[] weights = [3, 1, 7, 9]; // From right to left
+            int sum = block.Reverse().Skip(1).Select((c, i) => (c - '0') * weights[i % 4]).Sum();
+            return (10 - sum % 10) % 10 == block[block.Length - 1] - '0';
+        }
+    }
+
+    private static string Digits(string value) => new(value
+        .Select(c => c switch { 'O' => '0', 'I' or 'L' => '1', _ => c })
+        .Where(c => c is >= '0' and <= '9').ToArray());
+
+    private static string FirstLine(string text) => text.TrimStart().Split('\r', '\n')[0];
+
+    private static string[] Tokenize(string text) => text.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+    private enum NameOrder
+    {
+        Unknown,
+        SurnameFirst,
+        NameFirst
+    }
+}

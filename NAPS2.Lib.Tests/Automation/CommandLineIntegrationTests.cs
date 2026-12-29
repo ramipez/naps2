@@ -203,6 +203,23 @@ public class CommandLineIntegrationTests : ContextualTests
     }
 
     [Fact]
+    public async Task DocumentPlaceholder()
+    {
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678", splitWords: true);
+        InstallFakeOcrLanguage("eng");
+        await _automationHelper.RunCommand(
+            new AutomatedScanningOptions
+            {
+                OutputPath = P("$(doc).pdf"),
+                Verbose = true,
+                OcrLang = "eng"
+            },
+            Image1);
+        PdfAsserts.AssertImages(P($"TANDIL PEREZ JUAN 12345678 {DateTime.Now:yyyy-MM-dd}.pdf"), Image1);
+        AssertRecoveryCleanedUp();
+    }
+
+    [Fact]
     public async Task ScanWithOcrLangNotInstalled()
     {
         SetUpFakeOcr(new()

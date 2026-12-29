@@ -1,5 +1,7 @@
 ﻿using NAPS2.ImportExport;
+using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Email;
+using NAPS2.Images.Bitwise;
 using NAPS2.Lib.Tests.Automation;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
@@ -7,6 +9,8 @@ using NAPS2.Sdk.Tests;
 using NAPS2.Sdk.Tests.Asserts;
 using NSubstitute;
 using Xunit;
+using ZXing;
+using ZXing.Common;
 
 namespace NAPS2.Lib.Tests.Pdf;
 
@@ -356,5 +360,103 @@ public class SavePdfOperationTests : ContextualTests
         Assert.Equal(P("test2.pdf"), op2.FirstFileSaved);
         PdfAsserts.AssertImages(P("test1.pdf"), ImageResources.dog, ImageResources.dog_gray);
         PdfAsserts.AssertImages(P("test2.pdf"), ImageResources.dog_bw);
+    }
+
+    private const string PERSON_TEXT = "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678";
+    private const string PERSON_FILE = "TANDIL PEREZ JUAN 12345678 2024-03-07";
+
+    private static readonly OcrParams TestOcrParams = new("spa", OcrMode.Fast, 0);
+
+    private async Task<SavePdfOperation> SaveDocument(string fileName, ICollection<ProcessedImage> images,
+        PdfSettings pdfSettings = null, EmailMessage emailMessage = null,
+        OverwriteMode overwriteMode = OverwriteMode.Prompt, IEmailProviderFactory emailProviderFactory = null)
+    {
+        var recognizer = new DocumentRecognizer(ScanningContext, () => DocumentKeywords.Load(P("keywords")));
+        Directory.CreateDirectory(P("keywords"));
+        var op = new SavePdfOperation(_pdfExporter, _overwritePrompt, _nameManager, emailProviderFactory, recognizer);
+        Assert.True(Start(op, fileName, images, pdfSettings, TestOcrParams, emailMessage, overwriteMode));
+        Assert.True(await op.Success);
+        return op;
+    }
+
+    private ProcessedImage CreateQrImage(params string[] qrCodes)
+    {
+        var image = ImageContext.Create(600, 600 * qrCodes.Length, ImagePixelFormat.RGB24);
+        new FillColorImageOp(255, 255, 255, 255).Perform(image);
+        foreach (var (qrCode, i) in qrCodes.Select((x, i) => (x, i)))
+        {
+            var matrix = new MultiFormatWriter().encode(qrCode, BarcodeFormat.QR_CODE, 400, 400);
+            var pixels = new byte[400 * 400 * 3];
+            for (int p = 0; p < pixels.Length; p++)
+            {
+                pixels[p] = (byte) (matrix[p / 3 % 400, p / 3 / 400] ? 0 : 255);
+            }
+            new CopyBitwiseImageOp { DestXOffset = 100, DestYOffset = 100 + 600 * i }
+                .Perform(pixels, new PixelInfo(400, 400, SubPixelType.Rgb), image);
+        }
+        return ScanningContext.CreateProcessedImage(image);
+    }
+
+    [Fact]
+    public async Task DocumentName()
+    {
+        SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
+
+        var op = await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog));
+
+        Assert.Equal(P($"{PERSON_FILE}.pdf"), op.FirstFileSaved);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog);
+        // Without a QR code there's no text file
+        Assert.Single(Folder.GetFiles());
+        // The OCR should be reused for the PDF
+        await ScanningContext.OcrEngine!.ReceivedWithAnyArgs(1).ProcessImage(default!, default!, default!, default);
+    }
+
+    [Fact]
+    public async Task DocumentName_NeverOverwrites()
+    {
+        SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog, ImageResources.dog_gray),
+            new PdfSettings { SinglePagePdfs = true }, overwriteMode: OverwriteMode.Force);
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog_bw),
+            overwriteMode: OverwriteMode.Confirmed);
+
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.1.pdf"), ImageResources.dog_gray);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.2.pdf"), ImageResources.dog_bw);
+    }
+
+    [Fact]
+    public async Task DocumentName_QrCodes()
+    {
+        SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
+        File.WriteAllText(P($"{PERSON_FILE}.txt"), "blah");
+        var invoice = Convert.ToBase64String("""{"ver":1,"fecha":"2024-03-01","cuit":30123456781,"importe":1500.5}"""u8);
+
+        await SaveDocument(P("$(doc).pdf"),
+            [CreateQrImage("hola ñandú", "https://www.afip.gob.ar/fe/qr/?p=" + invoice)]);
+
+        Assert.Equal("blah", File.ReadAllText(P($"{PERSON_FILE}.txt")));
+        Assert.True(File.Exists(P($"{PERSON_FILE}.1.pdf")));
+        var text = File.ReadAllText(P($"{PERSON_FILE}.1.txt"));
+        Assert.Contains("hola ñandú", text);
+        Assert.Contains("cuit: 30123456781", text);
+        Assert.Contains("importe: 1500.5", text);
+        Assert.Contains("DNI: 12345678", text);
+    }
+
+    [Fact]
+    public async Task DocumentName_Email()
+    {
+        SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
+        var emailProviderFactory = new MockEmailProviderFactory(message =>
+            Assert.Equal($"{PERSON_FILE}.pdf", Assert.Single(message.Attachments).AttachmentName));
+
+        await SaveDocument(P("$(doc).pdf"), [CreateQrImage("hola")], emailMessage: new EmailMessage(),
+            emailProviderFactory: emailProviderFactory);
+
+        emailProviderFactory.CheckAsserts();
+        Assert.False(File.Exists(P($"{PERSON_FILE}.txt")));
     }
 }

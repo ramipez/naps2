@@ -40,6 +40,17 @@ public record NameContext
     /// </summary>
     public bool Overwrite { get; init; }
 
+    /// <summary>
+    /// The text substituted for the "$(doc)" placeholder, once the document has been recognized. If null, the
+    /// placeholder is left in the name.
+    /// </summary>
+    public string? DocumentName { get; init; }
+
+    /// <summary>
+    /// If specified, numbering also skips names for which a file with this extension exists (e.g. ".txt").
+    /// </summary>
+    public string? SiblingExtension { get; init; }
+
     public static NameContext FromSaveParams(SaveParams saveParams) => new()
     {
         DateTime = saveParams.DateTime,

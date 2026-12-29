@@ -855,6 +855,12 @@ namespace NAPS2.Lang.Resources {
             }
         }
         
+        internal static string DocumentPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentPlaceholder", resourceCulture);
+            }
+        }
+        
         internal static string Donate {
             get {
                 return ResourceManager.GetString("Donate", resourceCulture);
@@ -2022,6 +2028,12 @@ namespace NAPS2.Lang.Resources {
         internal static string RedoFormat {
             get {
                 return ResourceManager.GetString("RedoFormat", resourceCulture);
+            }
+        }
+        
+        internal static string RecognizingDocument {
+            get {
+                return ResourceManager.GetString("RecognizingDocument", resourceCulture);
             }
         }
         

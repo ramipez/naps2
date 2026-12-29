@@ -3,6 +3,7 @@ using Eto.Forms;
 using NAPS2.EtoForms;
 using NAPS2.EtoForms.Ui;
 using NAPS2.ImportExport;
+using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Images;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
@@ -288,17 +289,34 @@ public class BatchScanPerformer : IBatchScanPerformer
             }
             if (GetSavePathExtension().ToLower() == ".pdf")
             {
-                using var reservation =
-                    _nameManager.Reserve(_savePath!, NameContext.FromSaveParams(saveParams));
+                var nameContext = NameContext.FromSaveParams(saveParams);
+                RecognizedDocument? document = null;
                 try
                 {
+                    if (NameManager.NeedsDocumentName(_savePath!))
+                    {
+                        document = await new DocumentRecognizer(_pdfExporter.ScanningContext)
+                            .Recognize(images, _config.DefaultOcrParams(), _cancelToken);
+                        _cancelToken.ThrowIfCancellationRequested();
+                        nameContext = nameContext with
+                        {
+                            BatchIndex = null,
+                            DocumentName = document.Data.GetFileName(saveParams.DateTime),
+                            SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
+                        };
+                    }
+                    using var reservation = _nameManager.Reserve(_savePath!, nameContext);
                     var exportParams = new PdfExportParams(
                         _config.Get(c => c.PdfSettings.Metadata).Substitute(_nameManager, saveParams.DateTime),
                         _config.Get(c => c.PdfSettings.Encryption),
                         _config.Get(c => c.PdfSettings.Compat),
                         _config.Get(c => c.PdfSettings.Compression));
-                    await _pdfExporter.Export(reservation.Name, images, exportParams, _config.DefaultOcrParams(),
-                        _cancelToken);
+                    bool success = await _pdfExporter.Export(reservation.Name, images, exportParams,
+                        _config.DefaultOcrParams(), _cancelToken);
+                    if (success && document?.QrCodes.Any() == true)
+                    {
+                        QrTextFile.Write(Path.ChangeExtension(reservation.Name, QrTextFile.EXTENSION), document);
+                    }
                 }
                 finally
                 {

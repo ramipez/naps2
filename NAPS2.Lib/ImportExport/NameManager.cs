@@ -24,6 +24,7 @@ public class NameManager
     public const string NUMBER_3_DIGITS = "$(nnn)";
     public const string NUMBER_2_DIGITS = "$(nn)";
     public const string NUMBER_1_DIGIT = "$(n)";
+    public const string DOCUMENT = "$(doc)";
     public const string FULL_DATE = "$(YYYY)-$(MM)-$(DD)";
     public const string FULL_TIME = "$(hh)_$(mm)_$(ss)";
 
@@ -50,6 +51,11 @@ public class NameManager
             : StringComparer.Ordinal;
         _reserved = new Dictionary<string, int>(comparer);
     }
+
+    /// <summary>
+    /// Whether the name has the "$(doc)" placeholder, so the document must be recognized before computing its name.
+    /// </summary>
+    public static bool NeedsDocumentName(string input) => input.Contains(DOCUMENT);
 
     /// <summary>
     /// Computes the name for the given input without reserving it.
@@ -82,6 +88,17 @@ public class NameManager
         if (numbering == Numbering.AlwaysUnlessDated)
         {
             numbering = DateReplacements.Keys.Any(result.Contains) ? Numbering.OnConflict : Numbering.Always;
+        }
+        if (context.DocumentName != null && result.Contains(DOCUMENT))
+        {
+            result = result.Replace(DOCUMENT, context.DocumentName);
+            if (numbering != Numbering.None)
+            {
+                // The name comes from the document and not from the user, so different documents can have the same name.
+                // They only need a number in that case, and must never overwrite each other.
+                numbering = Numbering.OnConflict;
+                context = context with { Overwrite = false };
+            }
         }
         foreach (var (placeholder, format) in DateReplacements)
         {
@@ -158,7 +175,9 @@ public class NameManager
         {
             return true;
         }
-        return !context.Overwrite && File.Exists(path);
+        return !context.Overwrite &&
+               (File.Exists(path) || context.SiblingExtension != null &&
+                   File.Exists(Path.ChangeExtension(path, context.SiblingExtension)));
     }
 
     private string AddReservation(string path)
