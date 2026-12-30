@@ -18,7 +18,10 @@ public class PlaceholdersForm : EtoDialogBase
             (NameManager.NUMBER_4_DIGITS, UiStrings.AutoIncrementing4Digit),
             (NameManager.NUMBER_3_DIGITS, UiStrings.AutoIncrementing3Digit),
             (NameManager.NUMBER_2_DIGITS, UiStrings.AutoIncrementing2Digit),
-            (NameManager.NUMBER_1_DIGIT, UiStrings.AutoIncrementing1Digit),
+            (NameManager.NUMBER_1_DIGIT, UiStrings.AutoIncrementing1Digit)
+        };
+
+    private static readonly (string val, string text)[] DocumentPlaceholderButtons = {
             (NameManager.DOCUMENT, UiStrings.DocumentPlaceholder),
             (NameManager.DOCUMENT_TOWN, UiStrings.DocumentTownPlaceholder),
             (NameManager.DOCUMENT_HEALTH_INSURER, UiStrings.DocumentHealthInsurerPlaceholder),
@@ -61,14 +64,24 @@ public class PlaceholdersForm : EtoDialogBase
             ),
             L.GroupBox(
                 UiStrings.Placeholders,
-                L.Column(
-                    PlaceholderButtons.Select(x => L.Row(
-                        C.Button(x.val, () => Add(x.val)),
-                        C.Label(x.text)
-                    )).Expand(),
-                    L.Row(
-                        C.Button(NameManager.FULL_DATE, () => Add(NameManager.FULL_DATE)).MinWidth(150),
-                        C.Button(NameManager.FULL_TIME, () => Add(NameManager.FULL_TIME)).MinWidth(150)
+                // With a single column this could be too tall for small screens
+                L.Row(
+                    L.Column(
+                        PlaceholderButtons.Select(x => L.Row(
+                            C.Button(x.val, () => Add(x.val)),
+                            C.Label(x.text).AlignCenter()
+                        )).Expand()
+                    ),
+                    L.Column(
+                        DocumentPlaceholderButtons.Select(x => L.Row(
+                            C.Button(x.val, () => Add(x.val)).MinWidth(130),
+                            C.Label(x.text).AlignCenter()
+                        )).Expand(),
+                        L.Row(
+                            C.Button(NameManager.FULL_DATE, () => Add(NameManager.FULL_DATE)).MinWidth(150),
+                            C.Button(NameManager.FULL_TIME, () => Add(NameManager.FULL_TIME)).MinWidth(150)
+                        ),
+                        C.Filler()
                     )
                 )
             )

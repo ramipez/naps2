@@ -1,4 +1,5 @@
 ﻿using System.Collections.Immutable;
+using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport;
 using NAPS2.ImportExport.Email;
 using NAPS2.ImportExport.Email.Oauth;
@@ -19,6 +20,7 @@ public static class InternalDefaults
             Culture = "en",
             FormStates = ImmutableList<FormState>.Empty,
             BackgroundOperations = ImmutableHashSet<string>.Empty,
+            SortPagesFields = [PageSortField.HealthInsurer, PageSortField.InvoiceDate],
             CustomPageSizePresets = ImmutableList<NamedPageSize>.Empty,
             StartupMessageTitle = "",
             StartupMessageText = "",

@@ -285,6 +285,16 @@ public class DesktopCommands : IDisposable
             Text = UiStrings.ManualDuplexPreview,
             IconName = "column_double"
         };
+        SortPages = new ActionCommand(() =>
+        {
+            if (desktopSubFormController.ShowSortPagesForm() is { Count: > 0 } fields)
+            {
+                imageListActions.SortPages(fields);
+            }
+        })
+        {
+            Text = UiStrings.SortPages
+        };
         ReverseMenu = new ActionCommand
         {
             Text = UiStrings.Reverse
@@ -503,6 +513,8 @@ public class DesktopCommands : IDisposable
     public ActionCommand ManualDuplex { get; set; }
     public ActionCommand ManualDuplexPreview { get; set; }
     public ActionCommand ReverseMenu { get; set; }
+    public ActionCommand SortPages { get; set; }
+
     public ActionCommand ReverseAll { get; set; }
     public ActionCommand ReverseSelected { get; set; }
     public ActionCommand Delete { get; set; }

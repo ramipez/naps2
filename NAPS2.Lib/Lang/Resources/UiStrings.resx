@@ -1595,4 +1595,34 @@ If your scanner doesn't support "Duplex" scanning, follow these instructions:
   <data name="ZoomOut" xml:space="preserve">
     <value>Zoom Out</value>
   </data>
+  <data name="SortPages" xml:space="preserve">
+    <value>Sort by Invoice Data...</value>
+  </data>
+  <data name="SortPagesFormTitle" xml:space="preserve">
+    <value>Sort Pages</value>
+  </data>
+  <data name="SortPagesHealthInsurer" xml:space="preserve">
+    <value>Health insurer</value>
+  </data>
+  <data name="SortPagesInvoiceDate" xml:space="preserve">
+    <value>Issue date</value>
+  </data>
+  <data name="SortPagesInvoiceNumber" xml:space="preserve">
+    <value>Invoice number</value>
+  </data>
+  <data name="SortPagesNoData" xml:space="preserve">
+    <value>No data was found to sort the pages. If they are scanned, check that OCR is enabled.</value>
+  </data>
+  <data name="SortPagesNone" xml:space="preserve">
+    <value>(None)</value>
+  </data>
+  <data name="SortPagesPrompt" xml:space="preserve">
+    <value>Sort all pages by, in order of priority:</value>
+  </data>
+  <data name="SortPagesReceptionDate" xml:space="preserve">
+    <value>Reception date</value>
+  </data>
+  <data name="SortPagesTown" xml:space="preserve">
+    <value>Town</value>
+  </data>
 </root>

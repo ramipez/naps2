@@ -43,50 +43,11 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         return await Task.Run(async () =>
         {
             var extractor = new DocumentDataExtractor(getKeywords(), currentDate);
-            var cancelToken = progress.CancelToken;
-            int pagesDone = 0;
-            var tasks = new List<Task<Page>>();
-            foreach (var image in images)
-            {
-                if (cancelToken.IsCancellationRequested) return [];
-                using var rendered = image.Render();
-                tasks.Add(CreatePage(image, BarcodeDetector.DetectQrCodes(rendered), rendered));
-            }
-            var pages = await Task.WhenAll(tasks);
-            if (cancelToken.IsCancellationRequested) return [];
+            var pages = await ReadPages(images, extractor, ocrParams, progress);
+            if (progress.IsCancellationRequested) return [];
 
             var documents = separatePages ? pages.Select(x => new List<Page> { x }).ToList() : SplitPages(pages, separateInvoices);
             return NameDocuments(documents, combine: !separatePages);
-
-            async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered)
-            {
-                var (invoice, qrRotation) = qrCodes.Select(x => (Invoice: InvoiceQrCode.Decode(x.Text), x.Rotation))
-                    .FirstOrDefault(x => x.Invoice != null);
-                // Other QR codes (e.g. in a sticker) can have a different orientation than the page
-                var (text, rotation) = invoice != null && qrRotation != 0
-                    ? ((await ReadRotatedText(image, 360 - qrRotation, ocrParams, cancelToken)).Text, 360 - qrRotation)
-                    : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
-                var data = extractor.Extract(text, invoice);
-                if (rotation == 0 && HasPdfText(image) && DocumentDataExtractor.IsIncomplete(data, text))
-                {
-                    // The text in the PDF can be from a previous OCR that wasn't good
-                    var (newText, newRotation) = await ReadRenderedText(image, ocrParams, cancelToken);
-                    var newData = extractor.Extract(newText, invoice);
-                    if (CountFields(newData) > CountFields(data)) (text, rotation, data) = (newText, newRotation, newData);
-                }
-                if (data.InvoiceDate is { } invoiceDate && CanUseOcr(ocrParams))
-                {
-                    data = data with
-                    {
-                        ReceptionDate = await ReadReceptionDate(image, rotation, invoiceDate,
-                            data.ReceptionDate ?? extractor.ExtractUnlabelledStampDate(text, invoiceDate),
-                            extractor, ocrParams, cancelToken)
-                    };
-                }
-                var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice, data);
-                progress.Report(Interlocked.Increment(ref pagesDone), images.Count);
-                return page;
-            }
 
             List<RecognizedDocument> NameDocuments(List<List<Page>> splitDocuments, bool combine)
             {
@@ -150,11 +111,112 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                     : ExtractAll(document1).IsHomonymOf(ExtractAll(document2));
             }
 
-            DocumentData ExtractAll(List<Page> document) => document.Count == 1
-                ? document[0].Data
-                : extractor.Extract(string.Join("\n", document.Select(x => x.Text)),
-                    document.Select(x => x.Invoice).WhereNotNull().FirstOrDefault());
+            DocumentData ExtractAll(List<Page> document) => DocumentRecognizer.ExtractAll(extractor, document);
         });
+    }
+
+    /// <summary>
+    /// Recognizes the provided images to group the ones from the same invoice (or other document), without changing them.
+    /// The groups have the indices of their images. The groups and their images are in the original order.
+    ///
+    /// Reading stamps is slow, so reception dates are only complete if readStamps is true.
+    /// </summary>
+    public async Task<List<(DocumentData Data, IReadOnlyList<int> Indices)>> GroupPages(
+        ICollection<ProcessedImage> images, OcrParams ocrParams, bool readStamps, ProgressHandler progress)
+    {
+        return await Task.Run(async () =>
+        {
+            var extractor = new DocumentDataExtractor(getKeywords(), DateTime.Now);
+            var pages = await ReadPages(images, extractor, ocrParams, progress, readStamps);
+            if (progress.IsCancellationRequested) return [];
+
+            var groups = new List<List<Page>>();
+            foreach (var document in SplitPages(pages, true))
+            {
+                // Copies of an invoice can be anywhere
+                var sameInvoice = document.Any(x => x.IsInvoice)
+                    ? groups.Find(x => IsSameInvoice(x, document) && document.All(page => IsSameDocument(x, page)))
+                    : null;
+                if (sameInvoice != null)
+                {
+                    sameInvoice.AddRange(document);
+                }
+                else
+                {
+                    groups.Add(document);
+                }
+            }
+
+            var dataByInvoiceKey = new Dictionary<string, DocumentData>();
+            return groups.Select(group =>
+            {
+                var data = ExtractAll(extractor, group);
+                data = data with
+                {
+                    InvoiceNumber = group.Select(x => x.Data.InvoiceNumber).FirstOrDefault(x => x != null),
+                    InvoiceDate = group.Select(x => x.Data.InvoiceDate).FirstOrDefault(x => x != null),
+                    ReceptionDate = group.Select(x => x.Data.ReceptionDate).FirstOrDefault(x => x != null)
+                };
+                var invoiceKey = group.Select(x => x.InvoiceKey).WhereNotNull().FirstOrDefault();
+                if (invoiceKey != null && data.HasSubject)
+                {
+                    // The CUIT in the QR code is exact, while the names could have OCR errors
+                    var first = dataByInvoiceKey.GetOrSet(invoiceKey, data);
+                    data = data with { Town = first.Town, HealthInsurerName = first.HealthInsurerName };
+                }
+                return (data, (IReadOnlyList<int>) group.Select(x => Array.IndexOf(pages, x)).ToList());
+            }).ToList();
+        });
+    }
+
+    private static DocumentData ExtractAll(DocumentDataExtractor extractor, List<Page> document) => document.Count == 1
+        ? document[0].Data
+        : extractor.Extract(string.Join("\n", document.Select(x => x.Text)),
+            document.Select(x => x.Invoice).WhereNotNull().FirstOrDefault());
+
+    private async Task<Page[]> ReadPages(ICollection<ProcessedImage> images, DocumentDataExtractor extractor,
+        OcrParams ocrParams, ProgressHandler progress, bool readStamps = true)
+    {
+        var cancelToken = progress.CancelToken;
+        int pagesDone = 0;
+        var tasks = new List<Task<Page>>();
+        foreach (var image in images)
+        {
+            if (cancelToken.IsCancellationRequested) break;
+            using var rendered = image.Render();
+            tasks.Add(CreatePage(image, BarcodeDetector.DetectQrCodes(rendered), rendered));
+        }
+        return await Task.WhenAll(tasks);
+
+        async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered)
+        {
+            var (invoice, qrRotation) = qrCodes.Select(x => (Invoice: InvoiceQrCode.Decode(x.Text), x.Rotation))
+                .FirstOrDefault(x => x.Invoice != null);
+            // Other QR codes (e.g. in a sticker) can have a different orientation than the page
+            var (text, rotation) = invoice != null && qrRotation != 0
+                ? ((await ReadRotatedText(image, 360 - qrRotation, ocrParams, cancelToken)).Text, 360 - qrRotation)
+                : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
+            var data = extractor.Extract(text, invoice);
+            if (rotation == 0 && HasPdfText(image) && DocumentDataExtractor.IsIncomplete(data, text))
+            {
+                // The text in the PDF can be from a previous OCR that wasn't good
+                var (newText, newRotation) = await ReadRenderedText(image, ocrParams, cancelToken);
+                var newData = extractor.Extract(newText, invoice);
+                if (CountFields(newData) > CountFields(data)) (text, rotation, data) = (newText, newRotation, newData);
+            }
+            if (readStamps && data.InvoiceDate is { } invoiceDate && CanUseOcr(ocrParams))
+            {
+                data = data with
+                {
+                    ReceptionDate = await ReadReceptionDate(image, rotation, invoiceDate,
+                        data.ReceptionDate ?? extractor.ExtractUnlabelledStampDate(text, invoiceDate),
+                        extractor, ocrParams, cancelToken)
+                };
+            }
+            var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice, data);
+            progress.Report(Interlocked.Increment(ref pagesDone), images.Count);
+            return page;
+        }
     }
 
     private static List<List<Page>> SplitPages(IEnumerable<Page> pages, bool separateInvoices)

@@ -211,6 +211,8 @@ public class MacDesktopForm : DesktopForm
                     .Append(Commands.AltInterleave)
                     .Append(Commands.AltDeinterleave)
                     .Separator()
+                    .Append(Commands.SortPages)
+                    .Separator()
                     .Append(Commands.ReverseAll)
                     .Append(Commands.ReverseSelected)),
                 new SubMenuItem

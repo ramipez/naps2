@@ -1,4 +1,5 @@
 using NAPS2.EtoForms.Ui;
+using NAPS2.ImportExport.Documents;
 
 namespace NAPS2.EtoForms.Desktop;
 
@@ -29,4 +30,5 @@ public interface IDesktopSubFormController
     void ShowSettingsForm();
     void ShowToolbarSettingsForm();
     void ShowManualDuplexForm();
+    IReadOnlyList<PageSortField>? ShowSortPagesForm();
 }

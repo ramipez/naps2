@@ -1110,4 +1110,34 @@ If your scanner doesn't support "Duplex" scanning, follow these instructions:
   <data name="PauseKey" xml:space="preserve">
     <value>Pause</value>
   </data>
+  <data name="SortPages" xml:space="preserve">
+    <value>Ordenar por datos de la factura...</value>
+  </data>
+  <data name="SortPagesFormTitle" xml:space="preserve">
+    <value>Ordenar páginas</value>
+  </data>
+  <data name="SortPagesHealthInsurer" xml:space="preserve">
+    <value>Obra social</value>
+  </data>
+  <data name="SortPagesInvoiceDate" xml:space="preserve">
+    <value>Fecha de emisión</value>
+  </data>
+  <data name="SortPagesInvoiceNumber" xml:space="preserve">
+    <value>Número de factura</value>
+  </data>
+  <data name="SortPagesNoData" xml:space="preserve">
+    <value>No se encontraron datos para ordenar las páginas. Si son escaneadas, revisá que el OCR esté activado.</value>
+  </data>
+  <data name="SortPagesNone" xml:space="preserve">
+    <value>(Ninguno)</value>
+  </data>
+  <data name="SortPagesPrompt" xml:space="preserve">
+    <value>Ordenar todas las páginas por, según prioridad:</value>
+  </data>
+  <data name="SortPagesReceptionDate" xml:space="preserve">
+    <value>Fecha de presentación o entrada</value>
+  </data>
+  <data name="SortPagesTown" xml:space="preserve">
+    <value>Municipio</value>
+  </data>
 </root>

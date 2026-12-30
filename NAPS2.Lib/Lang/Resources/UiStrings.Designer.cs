@@ -2553,6 +2553,66 @@ namespace NAPS2.Lang.Resources {
             }
         }
         
+        internal static string SortPages {
+            get {
+                return ResourceManager.GetString("SortPages", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesFormTitle {
+            get {
+                return ResourceManager.GetString("SortPagesFormTitle", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesHealthInsurer {
+            get {
+                return ResourceManager.GetString("SortPagesHealthInsurer", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesInvoiceDate {
+            get {
+                return ResourceManager.GetString("SortPagesInvoiceDate", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesInvoiceNumber {
+            get {
+                return ResourceManager.GetString("SortPagesInvoiceNumber", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesNoData {
+            get {
+                return ResourceManager.GetString("SortPagesNoData", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesNone {
+            get {
+                return ResourceManager.GetString("SortPagesNone", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesPrompt {
+            get {
+                return ResourceManager.GetString("SortPagesPrompt", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesReceptionDate {
+            get {
+                return ResourceManager.GetString("SortPagesReceptionDate", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesTown {
+            get {
+                return ResourceManager.GetString("SortPagesTown", resourceCulture);
+            }
+        }
+        
         internal static string Split {
             get {
                 return ResourceManager.GetString("Split", resourceCulture);

@@ -1,4 +1,5 @@
 using NAPS2.EtoForms.Ui;
+using NAPS2.ImportExport.Documents;
 using NAPS2.Ocr;
 
 namespace NAPS2.EtoForms.Desktop;
@@ -86,6 +87,13 @@ public class DesktopSubFormController : IDesktopSubFormController
     public void ShowManualDuplexForm()
     {
         _formFactory.Create<ManualDuplexForm>().ShowModal();
+    }
+
+    public IReadOnlyList<PageSortField>? ShowSortPagesForm()
+    {
+        var form = _formFactory.Create<SortPagesForm>();
+        form.ShowModal();
+        return form.Result;
     }
 
     public void ShowProfilesForm()
