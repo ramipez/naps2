@@ -14,5 +14,11 @@ public record OcrParams(string? LanguageCode, OcrMode Mode = OcrMode.Default, do
     {
     }
     
+    /// <summary>
+    /// Whether to find as much text as possible in no particular order, instead of assuming that it has the usual layout
+    /// of a page.
+    /// </summary>
+    internal bool SparseText { get; init; }
+
     public static readonly OcrParams Empty = new();
 }

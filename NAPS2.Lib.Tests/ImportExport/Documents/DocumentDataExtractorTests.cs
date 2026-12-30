@@ -20,7 +20,7 @@ public class DocumentDataExtractorTests : ContextualTests
 
     private string FileName(string text, string towns = null)
     {
-        const string suffix = " 2026-12-30";
+        const string suffix = "-2026-12-30";
         var name = Extract(text, towns).GetFileName(CurrentDate);
         // Without an invoice the name has the current date
         Assert.EndsWith(suffix, name);
@@ -40,7 +40,7 @@ public class DocumentDataExtractorTests : ContextualTests
             CBU: 0140999 8 0123456789012 6
             Se firma a los 5 días del mes de marzo de 2026
             """);
-        Assert.Equal("GENERAL PUEYRREDON-PEREZ GOMEZ-JUAN IGNACIO-12345678 2026-12-30", data.GetFileName(CurrentDate));
+        Assert.Equal("GENERAL PUEYRREDON-PEREZ GOMEZ-JUAN IGNACIO-12345678-2026-12-30", data.GetFileName(CurrentDate));
         Assert.Equal("OSDE", data.HealthInsurer);
         Assert.Equal(["20-12345678-6"], data.Cuits);
         Assert.Equal(["Calle Falsa 123, 2° B"], data.Addresses);
@@ -130,7 +130,7 @@ public class DocumentDataExtractorTests : ContextualTests
     public void FileNameHasNoPathCharacters()
     {
         var data = new DocumentData { Town = @"..\..\A/B:C", HealthInsurer = "$(n) %TEMP%" };
-        Assert.Equal("A B C-N TEMP 2026-12-30", data.GetFileName(CurrentDate));
+        Assert.Equal("A B C-N TEMP-2026-12-30", data.GetFileName(CurrentDate));
     }
 
     [Fact]
@@ -183,17 +183,17 @@ public class DocumentDataExtractorTests : ContextualTests
         foreach (var format in new[] { INVOICE_PDF_TEXT, INVOICE_OCR_TEXT })
         {
             var data = extractor.Extract(string.Format(format, name), invoice);
-            Assert.Equal($"TANDIL-{expected} 2026-12-29", data.GetFileName(CurrentDate));
+            Assert.Equal($"TANDIL-{expected}-2026-12-29", data.GetFileName(CurrentDate));
         }
     }
 
     [Theory]
     [InlineData("Fecha de Emisión: 03/11/2026\nFecha de Vto. para el pago: 13/11/2026", "2026-11-03")]
     [InlineData("Factura B\nFecha: 03-11-26", "2026-11-03")]
-    [InlineData("Fecha de Emisión: 03/11/2026\nRECIBIDO\n12 NOV 2026", "2026-11-12")]
-    [InlineData("Fecha de Emisión: 03/11/2026\n12 NOV. 2026\nRECIBIDO", "2026-11-12")]
-    [InlineData("Fecha de Emisión: 03/11/2026\nMESA DE ENTRADAS N° 123 Fecha: 12/11/26", "2026-11-12")]
-    [InlineData("Fecha de presentación: 12/11/2026\nFecha de Emisión: 03/11/2026", "2026-11-12")]
+    [InlineData("Fecha de Emisión: 03/11/2026\nRECIBIDO\n12 NOV 2026", "2026-11-03 2026-11-12")]
+    [InlineData("Fecha de Emisión: 03/11/2026\n12 NOV. 2026\nRECIBIDO", "2026-11-03 2026-11-12")]
+    [InlineData("Fecha de Emisión: 03/11/2026\nMESA DE ENTRADAS N° 123 Fecha: 12/11/26", "2026-11-03 2026-11-12")]
+    [InlineData("Fecha de presentación: 12/11/2026\nFecha de Emisión: 03/11/2026", "2026-11-03 2026-11-12")]
     // Reception before the issue date or in the future must be an error
     [InlineData("Fecha de Emisión: 03/11/2026\nRecibido: 12/11/2006", "2026-11-03")]
     [InlineData("Fecha de Emisión: 03/11/2026\nRecibido: 12/11/2028", "2026-11-03")]
@@ -206,7 +206,29 @@ public class DocumentDataExtractorTests : ContextualTests
     public void NameDate(string text, string expected)
     {
         var data = Extract($"Municipalidad de Tandil\nObra Social: OSDE\n{text}");
-        Assert.Equal($"TANDIL-OSDE {expected}", data.GetFileName(CurrentDate));
+        Assert.Equal($"TANDIL-OSDE-{expected}", data.GetFileName(CurrentDate));
+    }
+
+    [Theory]
+    [InlineData("MESA DE ENTRADA\n8\n23 JUN, 2026", "2026-06-23")]
+    [InlineData("21 0CT. 2026", "2026-10-21")]
+    [InlineData("0 4 NOV. 2026", "2026-11-04")]
+    [InlineData("RECIBIDO 12/06/26", "2026-06-12")]
+    // OCR errors
+    [InlineData("23 JUN. 2076", null)]
+    [InlineData("7 JUN- 703", null)]
+    [InlineData("27 JUN 202", null)]
+    [InlineData("23 JUN 204", null)]
+    [InlineData("5 MAR 2026", null)]
+    // Not a stamp, or it isn't clear which date it is
+    [InlineData("Fecha de Vto. de CAE: 12/06/2026", null)]
+    [InlineData("12 JUN 2026\n15 JUN 2026", null)]
+    public void StampDate(string text, string expected)
+    {
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
+        Assert.Equal(expected, extractor.ExtractStampDate(text, new DateTime(2026, 5, 30))?.ToString("yyyy-MM-dd"));
+        // Dates that are too long after the invoice are also errors
+        Assert.Null(extractor.ExtractStampDate(text, new DateTime(2024, 5, 30)));
     }
 
     [Theory]
@@ -227,7 +249,7 @@ public class DocumentDataExtractorTests : ContextualTests
 
         var data = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate).Extract(text, invoice);
 
-        Assert.Equal($"{expected} {CurrentDate:yyyy-MM-dd}", data.GetFileName(CurrentDate));
+        Assert.Equal($"{expected}-{CurrentDate:yyyy-MM-dd}", data.GetFileName(CurrentDate));
     }
 
     [Theory]

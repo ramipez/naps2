@@ -75,13 +75,16 @@ public record DocumentData
     /// "TOWN-SURNAME-NAME-DNI" if the document is about a single person,
     /// "TOWN-HEALTH INSURER" if it isn't and a health insurer was recognized, or
     /// "TOWN" if neither was recognized.
-    /// The date is added at the end as " yyyy-MM-dd". It's the reception date for invoices, or the issue date if there's
-    /// no reception date, or otherwise the current date.
+    /// The date is added at the end as "-yyyy-MM-dd". For invoices it's the issue date, followed by the reception date if
+    /// there is one, as "-yyyy-MM-dd yyyy-MM-dd". Otherwise it's the current date.
     /// </summary>
     public string GetFileName(DateTime currentDate) => AddDate(GetFileNameWithoutDate(), currentDate);
 
-    internal string AddDate(string name, DateTime currentDate) =>
-        $"{name} {ReceptionDate ?? InvoiceDate ?? currentDate:yyyy-MM-dd}";
+    internal string AddDate(string name, DateTime currentDate)
+    {
+        var dates = new[] { InvoiceDate, ReceptionDate }.Where(x => x != null).DefaultIfEmpty(currentDate);
+        return $"{name}-{string.Join(" ", dates.Select(x => $"{x:yyyy-MM-dd}"))}";
+    }
 
     internal string GetFileNameWithoutDate()
     {

@@ -148,8 +148,8 @@ public class BatchScanPerformerTests : ContextualTests
             [ImageResources.dog, ImageResources.dog_gray]);
 
         Assert.Equal(2, Folder.GetFiles().Length);
-        PdfAsserts.AssertImages(P($"SIN PUEBLO {date}.pdf"), ImageResources.dog);
-        PdfAsserts.AssertImages(P($"SIN PUEBLO {date}.1.pdf"), ImageResources.dog_gray);
+        PdfAsserts.AssertImages(P($"SIN PUEBLO-{date}.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P($"SIN PUEBLO-{date}.1.pdf"), ImageResources.dog_gray);
     }
 
     [Fact]

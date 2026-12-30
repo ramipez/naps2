@@ -10,6 +10,11 @@ namespace NAPS2.ImportExport.Documents;
 /// </summary>
 internal class DocumentRecognizer(ScanningContext scanningContext, Func<DocumentKeywords> getKeywords)
 {
+    // Reading the stamp at different sizes is a simple way to detect OCR errors
+    private static readonly int[] StampResolutions = [300, 450];
+
+    private readonly SemaphoreSlim _stampOcrSemaphore = new(Math.Max(1, Environment.ProcessorCount / 2));
+
     public DocumentRecognizer(ScanningContext scanningContext)
         : this(scanningContext, () => DocumentKeywords.Load(Paths.AppData))
     {
@@ -54,8 +59,15 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 var (text, rotation) = invoice != null && qrRotation != 0
                     ? ((await ReadRotatedText(image, 360 - qrRotation, ocrParams, cancelToken)).Text, 360 - qrRotation)
                     : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
-                var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice,
-                    extractor.Extract(text, invoice));
+                var data = extractor.Extract(text, invoice);
+                if (data is { InvoiceDate: { } invoiceDate, ReceptionDate: null })
+                {
+                    data = data with
+                    {
+                        ReceptionDate = await ReadStampDate(image, rotation, invoiceDate, extractor, ocrParams, cancelToken)
+                    };
+                }
+                var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice, data);
                 progress.Report(Interlocked.Increment(ref pagesDone), images.Count);
                 return page;
             }
@@ -89,10 +101,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 return results.Select(x =>
                 {
                     // The invoices that are combined can have different dates, so we use the latest one
+                    var invoiceDate = x.Pages.Max(page => page.Data.InvoiceDate);
+                    var receptionDate = x.Pages.Max(page => page.Data.ReceptionDate);
                     var data = ExtractAll(x.Pages) with
                     {
-                        InvoiceDate = x.Pages.Max(page => page.Data.InvoiceDate),
-                        ReceptionDate = x.Pages.Max(page => page.Data.ReceptionDate)
+                        InvoiceDate = invoiceDate,
+                        // If the latest invoice has no reception date, the one from a previous invoice would be confusing
+                        ReceptionDate = receptionDate < invoiceDate ? null : receptionDate
                     };
                     return new RecognizedDocument(
                         data.AddDate(x.Name, currentDate),
@@ -167,6 +182,60 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             if (!rotated.IsSideways && TextOrientation.IsReadable(rotated.Text)) return (rotated.Text, rotation);
         }
         return (original.Text, 0);
+    }
+
+    /// <summary>
+    /// Gets the date of the stamp in an invoice, or null if there isn't one or it can't be read reliably.
+    /// </summary>
+    private async Task<DateTime?> ReadStampDate(ProcessedImage image, int rotation, DateTime invoiceDate,
+        DocumentDataExtractor extractor, OcrParams ocrParams, CancellationToken cancelToken)
+    {
+        var engine = scanningContext.OcrEngine;
+        if (engine == null || string.IsNullOrEmpty(ocrParams.LanguageCode)) return null;
+        ocrParams = ocrParams with { SparseText = true, Mode = ocrParams.Mode & ~OcrMode.WithPreProcess };
+        await _stampOcrSemaphore.WaitAsync();
+        try
+        {
+            if (cancelToken.IsCancellationRequested) return null;
+            using var rotatedImage = Rotate(image, rotation);
+            using var rendered = rotatedImage.Render();
+            var finder = new StampFinder(rendered);
+            var dates = new List<DateTime>();
+            foreach (var stamp in finder.FindStamps())
+            {
+                DateTime? date = null;
+                foreach (var resolution in StampResolutions)
+                {
+                    using var stampImage = finder.GetImage(stamp, resolution);
+                    var text = await ReadStampText(stampImage);
+                    var newDate = extractor.ExtractStampDate(text, invoiceDate);
+                    bool isReliable = newDate != null && (date == null || date == newDate);
+                    date = isReliable ? newDate : null;
+                    if (!isReliable) break;
+                }
+                if (date != null) dates.Add(date.Value);
+            }
+            return dates.Distinct().Count() == 1 ? dates[0] : null;
+        }
+        finally
+        {
+            _stampOcrSemaphore.Release();
+        }
+
+        async Task<string> ReadStampText(IMemoryImage stampImage)
+        {
+            var tempPath = Path.Combine(scanningContext.TempFolderPath, Path.GetRandomFileName() + ".png");
+            try
+            {
+                stampImage.Save(tempPath, ImageFileFormat.Png);
+                var result = await engine.ProcessImage(scanningContext, tempPath, ocrParams, cancelToken);
+                return result == null ? "" : string.Join("\n", result.Lines.Select(x => x.Text));
+            }
+            finally
+            {
+                File.Delete(tempPath);
+            }
+        }
     }
 
     private async Task<PageText> ReadRotatedText(ProcessedImage image, int rotation, OcrParams ocrParams,

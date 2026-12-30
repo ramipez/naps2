@@ -215,7 +215,7 @@ public class CommandLineIntegrationTests : ContextualTests
                 OcrLang = "eng"
             },
             Image1);
-        PdfAsserts.AssertImages(P($"TANDIL-PEREZ-JUAN-12345678 {DateTime.Now:yyyy-MM-dd}.pdf"), Image1);
+        PdfAsserts.AssertImages(P($"TANDIL-PEREZ-JUAN-12345678-{DateTime.Now:yyyy-MM-dd}.pdf"), Image1);
         AssertRecoveryCleanedUp();
     }
 

@@ -364,7 +364,7 @@ public class SavePdfOperationTests : ContextualTests
     }
 
     private const string PERSON_TEXT = "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678";
-    private const string PERSON_FILE = "TANDIL-PEREZ-JUAN-12345678 2024-03-07";
+    private const string PERSON_FILE = "TANDIL-PEREZ-JUAN-12345678-2024-03-07";
 
     private static readonly OcrParams TestOcrParams = new("spa", OcrMode.Fast, 0);
 
@@ -432,15 +432,15 @@ public class SavePdfOperationTests : ContextualTests
     public async Task DocumentName_QrCodes()
     {
         SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
-        File.WriteAllText(P($"TANDIL-PEREZ-JUAN-12345678 2024-03-01.txt"), "blah");
+        File.WriteAllText(P($"TANDIL-PEREZ-JUAN-12345678-2024-03-01.txt"), "blah");
         var invoice = Convert.ToBase64String("""{"ver":1,"fecha":"2024-03-01","cuit":30123456781,"importe":1500.5}"""u8);
 
         await SaveDocument(P("$(doc).pdf"),
             [CreateQrImage("hola ñandú", "https://www.afip.gob.ar/fe/qr/?p=" + invoice)]);
 
-        Assert.Equal("blah", File.ReadAllText(P($"TANDIL-PEREZ-JUAN-12345678 2024-03-01.txt")));
-        Assert.True(File.Exists(P($"TANDIL-PEREZ-JUAN-12345678 2024-03-01.1.pdf")));
-        var text = File.ReadAllText(P($"TANDIL-PEREZ-JUAN-12345678 2024-03-01.1.txt"));
+        Assert.Equal("blah", File.ReadAllText(P($"TANDIL-PEREZ-JUAN-12345678-2024-03-01.txt")));
+        Assert.True(File.Exists(P($"TANDIL-PEREZ-JUAN-12345678-2024-03-01.1.pdf")));
+        var text = File.ReadAllText(P($"TANDIL-PEREZ-JUAN-12345678-2024-03-01.1.txt"));
         Assert.Contains("hola ñandú", text);
         Assert.Contains("cuit: 30123456781", text);
         Assert.Contains("importe: 1500.5", text);
@@ -477,7 +477,7 @@ public class SavePdfOperationTests : ContextualTests
             CreateScannedImages(ImageResources.dog, ImageResources.dog_gray, ImageResources.dog_bw, ImageResources.cat));
 
         Assert.Equal(2, Folder.GetFiles().Length);
-        PdfAsserts.AssertPageCount(3, P("TANDIL-OSDE 2024-03-07.pdf"));
+        PdfAsserts.AssertPageCount(3, P("TANDIL-OSDE-2024-03-07.pdf"));
         PdfAsserts.AssertPageCount(1, P($"{PERSON_FILE}.pdf"));
     }
 
@@ -491,8 +491,8 @@ public class SavePdfOperationTests : ContextualTests
             CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, 30123456781, "2026-10-05"))
         ]);
 
-        PdfAsserts.AssertPageCount(2, P("TANDIL-OSDE 2026-11-03.pdf"));
-        var text = File.ReadAllText(P("TANDIL-OSDE 2026-11-03.txt"));
+        PdfAsserts.AssertPageCount(2, P("TANDIL-OSDE-2026-11-03.pdf"));
+        var text = File.ReadAllText(P("TANDIL-OSDE-2026-11-03.txt"));
         Assert.Contains("nroCmp: 1", text);
         Assert.Contains("nroCmp: 2", text);
     }
@@ -510,8 +510,8 @@ public class SavePdfOperationTests : ContextualTests
             CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, cuit2, "2024-03-01"))
         ]);
 
-        PdfAsserts.AssertPageCount(combined ? 2 : 1, P("TANDIL-OSPE 2024-03-01.pdf"));
-        Assert.Equal(!combined, File.Exists(P("TANDIL-OSPE 2024-03-01.1.pdf")));
+        PdfAsserts.AssertPageCount(combined ? 2 : 1, P("TANDIL-OSPE-2024-03-01.pdf"));
+        Assert.Equal(!combined, File.Exists(P("TANDIL-OSPE-2024-03-01.1.pdf")));
     }
 
     [Fact]
@@ -525,8 +525,8 @@ public class SavePdfOperationTests : ContextualTests
 
         await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog, ImageResources.dog_bw));
 
-        PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE 2024-03-07.pdf"));
-        PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE 2024-03-07.1.pdf"));
+        PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE-2024-03-07.pdf"));
+        PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE-2024-03-07.1.pdf"));
     }
 
     [Fact]
@@ -543,8 +543,8 @@ public class SavePdfOperationTests : ContextualTests
         await SaveDocument(P("$(doc).pdf"),
             [FromFile(ImageResources.dog, "a.pdf"), FromFile(ImageResources.dog_gray, "b.pdf")]);
 
-        PdfAsserts.AssertImages(P("SIN PUEBLO 2024-03-07.pdf"), ImageResources.dog);
-        PdfAsserts.AssertImages(P("SIN PUEBLO 2024-03-07.1.pdf"), ImageResources.dog_gray);
+        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.1.pdf"), ImageResources.dog_gray);
     }
 
     private const string UPSIDE_DOWN_TEXT = "SNN :elouejsig OZNvs :ozew uen :opiyedy eg [90S eiqo ap [epos uozew yoyo";
@@ -564,7 +564,7 @@ public class SavePdfOperationTests : ContextualTests
 
         await SaveDocument(P("$(doc).pdf"), [rotated]);
 
-        var saved = await new PdfImporter(ScanningContext).Import(P("TANDIL-PEREZ-JUAN-12345678 2024-03-01.pdf"))
+        var saved = await new PdfImporter(ScanningContext).Import(P("TANDIL-PEREZ-JUAN-12345678-2024-03-01.pdf"))
             .ToListAsync();
         using var savedImage = Assert.Single(saved).Render();
         Assert.True(savedImage.Height > savedImage.Width);
@@ -595,6 +595,6 @@ public class SavePdfOperationTests : ContextualTests
 
         await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog));
 
-        PdfAsserts.AssertImages(P("SIN PUEBLO 2024-03-07.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.pdf"), ImageResources.dog);
     }
 }
