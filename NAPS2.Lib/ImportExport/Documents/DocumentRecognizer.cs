@@ -381,6 +381,12 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             }
             return dateInText != null && !confirmFirst && await IsDateInPage() ? dateInText : null;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // This date is optional, so the document can still be saved without it
+            Log.ErrorException("Could not read the stamps in the page", ex);
+            return null;
+        }
         finally
         {
             _stampPageSemaphore.Release();
@@ -447,7 +453,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             finally
             {
                 _stampOcrSemaphore.Release();
-                File.Delete(tempPath);
+                DeleteTempFile(tempPath);
             }
         }
     }
@@ -473,6 +479,19 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             }
         }
         return dates;
+    }
+
+    private static void DeleteTempFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // It can still be in use for a moment (e.g. by an antivirus). It's in the temp folder, so it's deleted later.
+            Log.ErrorException("Could not delete a temporary file", ex);
+        }
     }
 
     /// <summary>

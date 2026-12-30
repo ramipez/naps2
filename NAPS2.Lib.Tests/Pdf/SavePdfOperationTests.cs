@@ -433,8 +433,10 @@ public class SavePdfOperationTests : ContextualTests
         var recognizer = new DocumentRecognizer(ScanningContext, () => DocumentKeywords.Load(P("keywords")));
         Directory.CreateDirectory(P("keywords"));
         var op = new SavePdfOperation(_pdfExporter, _overwritePrompt, _nameManager, emailProviderFactory, recognizer);
+        var errors = new List<string>();
+        op.Error += (_, args) => errors.Add($"{args.ErrorMessage}: {args.Exception}");
         Assert.True(Start(op, fileName, images, pdfSettings, TestOcrParams, emailMessage, overwriteMode));
-        Assert.True(await op.Success);
+        Assert.True(await op.Success, string.Join("\n", errors));
         return op;
     }
 
@@ -503,6 +505,25 @@ public class SavePdfOperationTests : ContextualTests
         Assert.Contains("cuit: 30123456781", text);
         Assert.Contains("importe: 1500.5", text);
         Assert.Contains("DNI: 12345678", text);
+    }
+
+    [Fact]
+    public async Task DocumentName_ErrorReadingStamps()
+    {
+        SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
+        int stampReadings = 0;
+        ScanningContext.OcrEngine!.ProcessImage(ScanningContext, Arg.Any<string>(), Arg.Is<OcrParams>(x => x.SparseText),
+            Arg.Any<CancellationToken>()).Returns<Task<OcrResult>>(_ =>
+        {
+            Interlocked.Increment(ref stampReadings);
+            throw new IOException("The file is in use");
+        });
+        var invoice = Convert.ToBase64String("""{"ver":1,"fecha":"2024-03-01","cuit":30123456781,"importe":1500.5}"""u8);
+
+        await SaveDocument(P("$(doc).pdf"), [CreateQrImage("https://www.afip.gob.ar/fe/qr/?p=" + invoice)]);
+
+        Assert.True(stampReadings > 0);
+        Assert.True(File.Exists(P("TANDIL-PEREZ-JUAN-12345678-2024-03-01.pdf")));
     }
 
     [Fact]
