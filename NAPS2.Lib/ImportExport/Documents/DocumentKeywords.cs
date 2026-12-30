@@ -27,8 +27,10 @@ public class DocumentKeywords
         """
         # Obras sociales y prepagas a buscar en los documentos, una por línea.
         # Se pueden agregar otras formas de escribirla separadas por punto y coma.
-        # También se puede agregar el CUIT, para reconocerla aunque no se pueda leer el nombre. Por ejemplo:
-        # MI OBRA SOCIAL; OBRA SOCIAL DE EJEMPLO; 30-12345678-1
+        # También se puede agregar el CUIT, para reconocerla aunque no se pueda leer el nombre.
+        # Lo primero es la sigla que se usa en el nombre de los archivos. Por ejemplo:
+        # OSEJ; OBRA SOCIAL DE EJEMPLO; 30-12345678-1
+        # Si una obra social no está en la lista y no se conoce su sigla, se usan sus iniciales.
         PAMI; INSSJP; INSTITUTO NACIONAL DE SERVICIOS SOCIALES PARA JUBILADOS Y PENSIONADOS
         IOMA; INSTITUTO DE OBRA MEDICO ASISTENCIAL
         OSDE
@@ -77,10 +79,13 @@ public class DocumentKeywords
 
     private static readonly Regex CuitValue = new(@"(?<=^(?:CUIT\s*:?\s*)?)\d{2}[-. ]?\d{2}\.?\d{3}\.?\d{3}[-. ]?\d$");
 
+    private readonly List<HealthInsurerName> _healthInsurerNames = [];
+
     private DocumentKeywords(IEnumerable<string> towns, IEnumerable<string> healthInsurers)
     {
         Towns = ParseLines(towns);
         HealthInsurers = ParseLines(healthInsurers);
+        SetHealthInsurerNames();
     }
 
     internal IReadOnlyList<Keyword> Towns { get; }
@@ -93,6 +98,34 @@ public class DocumentKeywords
     public static DocumentKeywords Load(string folder) => new(
         ReadOrCreate(Path.Combine(folder, TOWNS_FILE), DefaultTowns),
         ReadOrCreate(Path.Combine(folder, HEALTH_INSURERS_FILE), DefaultHealthInsurers));
+
+    /// <summary>
+    /// Gets the short name for an insurer that isn't in the list, or that is but has its name cut off.
+    /// </summary>
+    internal HealthInsurerName GetHealthInsurerName(string name) => HealthInsurerName.Create(name, _healthInsurerNames);
+
+    private void SetHealthInsurerNames()
+    {
+        var withoutAcronym = new List<Keyword>();
+        foreach (var keyword in HealthInsurers)
+        {
+            var names = HealthInsurerName.FromList(keyword.Aliases).ToList();
+            if (names.Count == 0)
+            {
+                withoutAcronym.Add(keyword);
+                continue;
+            }
+            keyword.HealthInsurerName = names[0];
+            _healthInsurerNames.AddRange(names);
+        }
+        // The acronym can be in another line with the same name or CUIT
+        foreach (var keyword in withoutAcronym)
+        {
+            keyword.HealthInsurerName =
+                HealthInsurers.FirstOrDefault(x => !withoutAcronym.Contains(x) && x.Cuits.Intersect(keyword.Cuits).Any())
+                    ?.HealthInsurerName ?? GetHealthInsurerName(keyword.Aliases[0]);
+        }
+    }
 
     private static string[] ReadOrCreate(string path, string defaultContent)
     {
@@ -148,19 +181,26 @@ public class DocumentKeywords
 
         public string Name { get; } = TextFolding.Fold(name);
 
+        public string[] Aliases { get; } = aliases;
+
+        /// <summary>
+        /// The name to use for the keyword if it's a health insurer.
+        /// </summary>
+        public HealthInsurerName HealthInsurerName { get; set; } = new(TextFolding.Fold(name));
+
         /// <summary>
         /// The CUITs that identify the keyword, which only have digits.
         /// </summary>
         public IReadOnlyList<string> Cuits { get; } = cuits;
 
         /// <summary>
-        /// Gets the positions where the keyword appears. Acronyms must be in uppercase if requireUpperAcronyms is true,
+        /// Gets the positions and lengths where the keyword appears. Acronyms must be in uppercase if requireUpperAcronyms is true,
         /// as otherwise they could be normal words (e.g. "sempre").
         /// </summary>
-        public IEnumerable<int> Find(string text, string foldedText, bool requireUpperAcronyms) =>
+        public IEnumerable<(int Index, int Length)> Find(string text, string foldedText, bool requireUpperAcronyms) =>
             _patterns.SelectMany(pattern => pattern.Regex.Matches(foldedText)
                 .Where(match => !(requireUpperAcronyms && pattern.IsShort) ||
                                 !text.Substring(match.Index, match.Length).Any(char.IsLower))
-                .Select(match => match.Index));
+                .Select(match => (match.Index, match.Length)));
     }
 }

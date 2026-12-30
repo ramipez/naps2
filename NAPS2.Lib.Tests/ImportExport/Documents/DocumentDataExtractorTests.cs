@@ -100,6 +100,8 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("MUNICIPALIDAD DE SAN ANTONIO\nDE ARECO\nRazón Social: MUNICIPALIDAD DE SAN ANTONIO DE ARECO", "SAN ANTONIO DE ARECO")]
     [InlineData("MUNICIPALIDAD DE TANDIL\nFACTURA\nMunicipalidad de Tandil Norte", "TANDIL NORTE")]
     [InlineData("Municipalidad de Tandil\nPEREZ JUAN", "TANDIL")]
+    [InlineData("MUNICIPALIDAD DE VILLA NUEVA\nSan Martín 552 - Villa Nueva", "VILLA NUEVA")]
+    [InlineData("MUNICIPALIDAD DE PUEBLO ALTO\nSan Martín 552 - Pueblo Alto", "PUEBLO ALTO")]
     [InlineData("nada reconocible", "SIN PUEBLO")]
     public void Towns(string text, string expected)
     {
@@ -163,9 +165,14 @@ public class DocumentDataExtractorTests : ContextualTests
         """;
 
     [Theory]
-    [InlineData(80, 30123456781, "ACCION SOCIAL INVENTADA", "ACCION SOCIAL INVENTADA")]
-    [InlineData(80, 30123456781, "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS Y\nPRUEBAS", "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS Y PRUEBAS")]
-    [InlineData(80, 30123456781, "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS\nDE LA REPUBLICA", "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS")]
+    [InlineData(80, 30123456781, "ACCION SOCIAL INVENTADA", "ASI")]
+    [InlineData(80, 30123456781, "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS Y\nPRUEBAS", "OSPEP")]
+    [InlineData(80, 30123456781, "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS\nDE LA REPUBLICA", "OSPE")]
+    [InlineData(80, 30123456781, "EJEMP-OBRA SOCIAL DEL PERSONAL DE EJEMPLOS", "EJEMP")]
+    // The name is cut off in the invoice
+    [InlineData(80, 30123456781, "OBRA SOCIAL DE LA CONFEDERACION DE OBREROS Y\nEMPLEADOS MUNIC", "OSCOEMA")]
+    [InlineData(80, 30123456781, "OBRA SOCIAL DE PETROLEROS DE CORDOBA", "OSPECOR")]
+    [InlineData(80, 30123456781, "EMPRESA INVENTADA SRL", "EMPRESA INVENTADA SRL")]
     [InlineData(80, 30123456781, "OBRA SOCIAL DE LOS EMPLEADOS DE COMERCIO", "OSECAC")]
     [InlineData(80, 20123456786, "PEREZ JUAN", "PEREZ-JUAN-12345678")]
     [InlineData(96, 12345678, "PEREZ JUAN", "PEREZ-JUAN-12345678")]
@@ -225,11 +232,30 @@ public class DocumentDataExtractorTests : ContextualTests
 
     [Theory]
     [InlineData("OSPECON OBRA SOCIAL DEL PERSONAL DE LA", "OSPECON")]
-    [InlineData("OBRA SOCIAL DEL PERSONAL DE LA", "OBRA SOCIAL DEL PERSONAL")]
+    [InlineData("OBRA SOCIAL DEL PERSONAL DE LA", "OSP")]
     public void IncompleteHealthInsurerNames(string text, string expected)
     {
         var data = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate).Extract(text);
         Assert.Equal(expected, data.HealthInsurer);
+    }
+
+    [Theory]
+    [InlineData("MISIGLA; OBRA SOCIAL DEL PERSONAL DE EJEMPLOS; 30-71234567-1", "MISIGLA")]
+    // The order doesn't matter
+    [InlineData("OBRA SOCIAL DEL PERSONAL DE EJEMPLOS; 30-71234567-1; M.I.S.", "MIS")]
+    // Lines without an acronym
+    [InlineData("OBRA SOCIAL DEL PERSONAL DE EJEMPLOS; 30-71234567-1", "OSPE")]
+    [InlineData("OBRA SOCIAL DEL PERSONAL DE EJEMPLOS; 30-71234567-1\nMISIGLA; 30-71234567-1", "MISIGLA")]
+    // It has priority over the ones we know
+    [InlineData("MIPETRO; OBRA SOCIAL DE PETROLEROS; 30-71234567-1", "MIPETRO")]
+    public void HealthInsurerAcronymsInList(string lines, string expected)
+    {
+        File.WriteAllText(Path.Combine(FolderPath, DocumentKeywords.HEALTH_INSURERS_FILE), lines);
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
+        var fullName = lines.Contains("PETROLEROS") ? "OBRA SOCIAL DE PETROLEROS" : "OBRA SOCIAL DEL PERSONAL DE EJEMPLOS";
+
+        Assert.Equal(expected, extractor.Extract(fullName).HealthInsurer);
+        Assert.Equal(expected, extractor.Extract("CUIT: 30-71234567-1").HealthInsurer);
     }
 
     internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "")

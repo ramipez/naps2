@@ -33,6 +33,7 @@ internal static class QrTextFile
         text.AppendLine("Datos del documento:");
         AddField("Pueblo", data.Town);
         AddField("Obra social", data.HealthInsurer);
+        AddField("Nombre completo de la obra social", data.HealthInsurerName?.FullName);
         AddField("Apellido y nombre", $"{data.PersonSurname} {data.PersonGivenNames}".Trim());
         AddField("DNI", string.Join(", ", data.Dnis));
         AddField("CUIT/CUIL", string.Join(", ", data.Cuits));

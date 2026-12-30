@@ -497,6 +497,38 @@ public class SavePdfOperationTests : ContextualTests
         Assert.Contains("nroCmp: 2", text);
     }
 
+    [Theory]
+    [InlineData(30123456781, 30123456781, true)]
+    [InlineData(30123456781, 30712345671, false)]
+    public async Task DocumentName_InsurersWithSameInitials(long cuit1, long cuit2, bool combined)
+    {
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nOBRA SOCIAL DEL PERSONAL DE EJEMPLOS", delay: 0,
+            splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"), [
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, cuit1, "2024-03-01")),
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, cuit2, "2024-03-01"))
+        ]);
+
+        PdfAsserts.AssertPageCount(combined ? 2 : 1, P("TANDIL-OSPE 2024-03-01.pdf"));
+        Assert.Equal(!combined, File.Exists(P("TANDIL-OSPE 2024-03-01.1.pdf")));
+    }
+
+    [Fact]
+    public async Task DocumentName_InsurersWithSameInitials_WithoutCuit()
+    {
+        SetUpFakeOcr(new()
+        {
+            { LoadImage(ImageResources.dog), "Municipalidad de Tandil\nOBRA SOCIAL DEL PERSONAL DE EJEMPLOS" },
+            { LoadImage(ImageResources.dog_bw), "Municipalidad de Tandil\nOBRA SOCIAL DE PINTORES Y ELECTRICISTAS" }
+        }, delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog, ImageResources.dog_bw));
+
+        PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE 2024-03-07.pdf"));
+        PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE 2024-03-07.1.pdf"));
+    }
+
     [Fact]
     public async Task DocumentName_UnrecognizedFilesAreNotCombined()
     {

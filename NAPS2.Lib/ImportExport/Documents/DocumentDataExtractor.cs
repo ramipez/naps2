@@ -101,6 +101,9 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex AddressLabel = new(
         @"(?<!\w)(?:(?:DOMICILIO|DIRECCION)(?:\s+(?:REAL|LEGAL|FISCAL|PARTICULAR|COMERCIAL|POSTAL))?\s*:|DOMICILIO\s+EN\s|DOMICILIAD[OA]\s+EN\s)");
 
+    // E.g. "Marcos Juárez 552"
+    private static readonly Regex StreetAddress = new(@"^(?!.*(?<!\w)COD)[^\d:]+\s(?:N[°º]\s*)?\d{2,5}(?![\w/])");
+
     private static readonly HashSet<string> Connectors = ["DE", "DEL", "LA", "LAS", "LOS", "EL"];
 
     private static readonly HashSet<string> TownStopWords =
@@ -118,7 +121,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         "DE", "DEL", "LA", "LAS", "LOS", "EL", "VILLA", "SAN", "SANTA", "SANTO", "GENERAL", "CORONEL", "TENIENTE",
         "COMANDANTE", "PRESIDENTE", "ALMIRANTE", "CAPITAN", "SARGENTO", "DOCTOR", "INGENIERO", "GOBERNADOR", "INTENDENTE",
         "COLONIA", "PUERTO", "PUEBLO", "ESTACION", "MONTE", "RIO", "ARROYO", "LAGUNA", "CAÑADA", "VALLE", "ALTA", "ALTO",
-        "BAJO", "ALDEA", "NUEVA", "BUENA", "BELL", "MAR", "TRES", "JUAN", "JOSE", "MARCOS", "CARLOS", "ADELIA", "JESUS"
+        "BAJO", "ALDEA", "BUENA", "BELL", "MAR", "TRES", "JUAN", "JOSE", "MARCOS", "CARLOS", "ADELIA", "JESUS"
     ];
 
     private static readonly Dictionary<string, string> TownAbbreviations = new()
@@ -175,8 +178,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             }
             else
             {
-                insurer = FindKeyword(keywords.HealthInsurers, recipient, TextFolding.Fold(recipient)) ??
-                          TextFolding.Fold(recipient);
+                insurer = FindKeyword(keywords.HealthInsurers, recipient, TextFolding.Fold(recipient))
+                    ?.HealthInsurerName ?? CreateInsurerName(recipient);
                 personName = null;
                 personDni = null;
             }
@@ -185,14 +188,13 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         // The CUITs in the user's lists are exact, so they have priority over the names in the text
         var allCuits = new[] { invoice?.IssuerCuit, invoice?.RecipientId }.WhereNotNull()
             .Concat(cuits.Select(x => x.Replace("-", ""))).ToList();
-        insurer = FindByCuit(keywords.HealthInsurers, allCuits) ?? insurer;
+        insurer = FindByCuit(keywords.HealthInsurers, allCuits)?.HealthInsurerName ?? insurer;
 
         var invoiceDate = invoice?.Date ?? FindInvoiceDate(folded);
         return new DocumentData
         {
-            Town = FindByCuit(keywords.Towns, allCuits) ?? FindTown(text, folded),
-            // This part of the name is often cut off, so it's removed to always have the same name
-            HealthInsurer = insurer == null ? null : InsurerNameEnd.Replace(insurer, ""),
+            Town = FindByCuit(keywords.Towns, allCuits)?.Name ?? FindTown(text, folded),
+            HealthInsurerName = insurer,
             PersonSurname = personName?.Surname,
             PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
@@ -209,18 +211,19 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         };
     }
 
-    private static string? FindByCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords, IEnumerable<string> cuits) =>
-        cuits.Select(cuit => keywords.FirstOrDefault(x => x.Cuits.Contains(cuit))?.Name).FirstOrDefault(x => x != null);
+    private static DocumentKeywords.Keyword? FindByCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords,
+        IEnumerable<string> cuits) =>
+        cuits.Select(cuit => keywords.FirstOrDefault(x => x.Cuits.Contains(cuit))).FirstOrDefault(x => x != null);
 
     private string? FindTown(string text, string folded)
     {
-        return FindLabelled(TownLabel) ?? FindKeyword(keywords.Towns, text, folded) ?? FindLabelled(LocationLabel);
+        return FindLabelled(TownLabel) ?? FindKeyword(keywords.Towns, text, folded)?.Name ?? FindLabelled(LocationLabel);
 
         string? FindLabelled(Regex label)
         {
             var towns = label.Matches(folded).Select(x => ReadTown(text.Substring(x.Index + x.Length)))
                 .OfType<(string Name, bool CanBeIncomplete)>().ToList();
-            var known = towns.Select(x => FindKeyword(keywords.Towns, x.Name, x.Name)).FirstOrDefault(x => x != null);
+            var known = towns.Select(x => FindKeyword(keywords.Towns, x.Name, x.Name)?.Name).FirstOrDefault(x => x != null);
             if (known != null) return known;
             if (towns.Count == 0) return null;
 
@@ -239,7 +242,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     {
         var lines = text.TrimStart().Split('\n');
         var (words, isWholeLine) = ReadTownWords(lines[0]);
-        if (isWholeLine && words.Count > 0 && lines.Length > 1 && IncompleteTownNames.Contains(words[words.Count - 1]))
+        if (isWholeLine && words.Count > 0 && lines.Length > 1 && !StreetAddress.IsMatch(lines[1]) &&
+            IncompleteTownNames.Contains(words[words.Count - 1]))
         {
             // The rest of the name must be on the next line
             words.AddRange(ReadTownWords(lines[1]).Words);
@@ -271,16 +275,20 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         return (words, true);
     }
 
-    private string? FindHealthInsurer(string text, string folded)
+    // The end of the name is often cut off, so it's removed to always have the same name
+    private HealthInsurerName CreateInsurerName(string name) =>
+        keywords.GetHealthInsurerName(InsurerNameEnd.Replace(TextFolding.Fold(name), ""));
+
+    private HealthInsurerName? FindHealthInsurer(string text, string folded)
     {
         var labelled = InsurerLabel.Matches(folded).Select(x => GetValue(text, folded, x.Index + x.Length))
             .Where(x => x.Count(char.IsLetter) >= 3 && !NoInsurer.IsMatch(TextFolding.Fold(x))).ToList();
         foreach (var value in labelled)
         {
             var known = FindKeyword(keywords.HealthInsurers, value, TextFolding.Fold(value), false);
-            if (known != null) return known;
+            if (known != null) return known.HealthInsurerName;
         }
-        if (labelled.Count > 0) return TextFolding.Fold(labelled[0]);
+        if (labelled.Count > 0) return CreateInsurerName(labelled[0]);
         var fullName = InsurerFullName.Match(folded);
         var name = fullName.Success ? ReadCompanyName(text, fullName.Index) : null;
         if (name != null)
@@ -289,12 +297,12 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             int lineStart = fullName.Index == 0 ? 0 : text.LastIndexOf('\n', fullName.Index - 1) + 1;
             var nameWithAcronym = text.Substring(lineStart, fullName.Index - lineStart) + name;
             var known = FindKeyword(keywords.HealthInsurers, nameWithAcronym, TextFolding.Fold(nameWithAcronym));
-            if (known != null) return known;
+            if (known != null) return known.HealthInsurerName;
             // A line in uppercase is the actual name, but otherwise it can be a sentence that mentions other things too
-            if (!name.Any(char.IsLower)) return name;
+            if (!name.Any(char.IsLower)) return CreateInsurerName(name);
         }
-        return FindKeyword(keywords.HealthInsurers, text, folded) ??
-               (name != null ? TextFolding.Fold(name).Split(',', '.')[0] : null);
+        return FindKeyword(keywords.HealthInsurers, text, folded)?.HealthInsurerName ??
+               (name != null ? CreateInsurerName(name.Split(',', '.')[0]) : null);
     }
 
     private static string? FindInvoiceRecipient(string text, string folded, InvoiceQrCode invoice)
@@ -339,15 +347,17 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         }
     }
 
-    private static string? FindKeyword(IReadOnlyList<DocumentKeywords.Keyword> keywords, string text, string folded,
-        bool requireUpperAcronyms = true)
+    private static DocumentKeywords.Keyword? FindKeyword(IReadOnlyList<DocumentKeywords.Keyword> keywords, string text,
+        string folded, bool requireUpperAcronyms = true)
     {
-        // Prefer the name that appears the most, and then the one that appears first
+        // Prefer the name that appears the most, and then the one that appears first, and the longest one if
+        // a name is the start of another
         return keywords
-            .Select(x => (x.Name, Positions: x.Find(text, folded, requireUpperAcronyms).ToList()))
-            .Where(x => x.Positions.Count > 0)
-            .OrderByDescending(x => x.Positions.Count).ThenBy(x => x.Positions.Min()).ThenByDescending(x => x.Name.Length)
-            .Select(x => x.Name).FirstOrDefault();
+            .Select(x => (Keyword: x, Matches: x.Find(text, folded, requireUpperAcronyms).ToList()))
+            .Where(x => x.Matches.Count > 0)
+            .OrderByDescending(x => x.Matches.Count).ThenBy(x => x.Matches.Min(y => y.Index))
+            .ThenByDescending(x => x.Matches.Max(y => y.Length))
+            .Select(x => x.Keyword).FirstOrDefault();
     }
 
     private static (PersonName Name, int Index)? FindPerson(string text, string folded)

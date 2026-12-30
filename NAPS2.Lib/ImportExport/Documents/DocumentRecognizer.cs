@@ -75,7 +75,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                         name = namesByInvoiceKey.GetOrSet(invoiceKey, name);
                     }
                     int existing = combine && data.HasSubject
-                        ? results.FindIndex(x => x.CanCombine && x.Name == name)
+                        ? results.FindIndex(x => x.CanCombine && x.Name == name && !IsHomonym(x.Pages, document))
                         : -1;
                     if (existing != -1)
                     {
@@ -100,6 +100,16 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                         data,
                         x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList());
                 }).ToList();
+            }
+
+            // The CUIT is exact, so the full names are only compared if we don't have it
+            bool IsHomonym(List<Page> document1, List<Page> document2)
+            {
+                var cuit1 = document1.Select(x => x.Invoice?.RecipientId).FirstOrDefault(x => x != null);
+                var cuit2 = document2.Select(x => x.Invoice?.RecipientId).FirstOrDefault(x => x != null);
+                return cuit1 != null && cuit2 != null
+                    ? cuit1 != cuit2 && ExtractAll(document1).IsSubjectFromInitials
+                    : ExtractAll(document1).IsHomonymOf(ExtractAll(document2));
             }
 
             DocumentData ExtractAll(List<Page> document) => document.Count == 1

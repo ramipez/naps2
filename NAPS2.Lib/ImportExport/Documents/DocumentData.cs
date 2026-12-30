@@ -11,9 +11,15 @@ public record DocumentData
     public string? Town { get; init; }
 
     /// <summary>
-    /// The health insurer ("obra social" or "prepaga").
+    /// The health insurer ("obra social" or "prepaga"). This is the acronym if possible.
     /// </summary>
-    public string? HealthInsurer { get; init; }
+    public string? HealthInsurer
+    {
+        get => HealthInsurerName?.Name;
+        init => HealthInsurerName = value == null ? null : new HealthInsurerName(value);
+    }
+
+    internal HealthInsurerName? HealthInsurerName { get; init; }
 
     /// <summary>
     /// The surname of the main person in the document.
@@ -55,6 +61,11 @@ public record DocumentData
     /// </summary>
     public bool HasSubject => IsAboutOnePerson || CleanPart(HealthInsurer) != "";
 
+    /// <summary>
+    /// Whether the document is about a health insurer with an acronym that others could have too.
+    /// </summary>
+    internal bool IsSubjectFromInitials => !IsAboutOnePerson && HealthInsurerName?.IsFromInitials == true;
+
     // E.g. a list of patients sent to a health insurer has many DNIs, and shouldn't be named after the first one
     private bool IsAboutOnePerson =>
         CleanPart(PersonSurname) != "" && CleanPart(PersonDni) != "" && Dnis.Count <= 1;
@@ -89,8 +100,16 @@ public record DocumentData
         if (!HasSubject || !other.HasSubject) return true;
         if (Town != null && other.Town != null && CleanPart(Town) != CleanPart(other.Town)) return false;
         if (IsAboutOnePerson && other.IsAboutOnePerson) return CleanPart(PersonDni) == CleanPart(other.PersonDni);
-        return CleanPart(HealthInsurer) == CleanPart(other.HealthInsurer);
+        return CleanPart(HealthInsurer) == CleanPart(other.HealthInsurer) && !IsHomonymOf(other);
     }
+
+    /// <summary>
+    /// Whether this is about a different health insurer than the other document, but with the same name as its acronym was
+    /// made from the initials.
+    /// </summary>
+    internal bool IsHomonymOf(DocumentData other) =>
+        !IsAboutOnePerson && !other.IsAboutOnePerson && HealthInsurerName != null && other.HealthInsurerName != null &&
+        HealthInsurerName.IsHomonymOf(other.HealthInsurerName);
 
     // The text comes from the document, so we need to make sure it can't affect the path in unexpected ways
     private static string CleanPart(string? value)
