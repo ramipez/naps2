@@ -20,8 +20,7 @@ internal class StampDayReader
     private const double MAX_ONE_WIDTH = 0.38;
     private const double CLEAR_SIMILARITY = 0.75;
 
-    private static readonly Lazy<(int Digit, double[] Shape)[]> Templates = new(() =>
-        DigitShapes.Select((x, i) => (i % 10, Normalize(x.Select(c => (c - '0') / 9.0).ToArray()))).ToArray());
+    private static readonly Lazy<(int Digit, double[] Shape)[]> Templates = new(CreateTemplates);
 
     private readonly byte[] _gray;
     private readonly int _width;
@@ -89,6 +88,9 @@ internal class StampDayReader
             ? best.Digit
             : null;
     }
+
+    private static (int Digit, double[] Shape)[] CreateTemplates() => DigitShapes
+        .Select((x, i) => (i % 10, Normalize(x.Select(c => (c - '0') / 9.0).ToArray()))).ToArray();
 
     /// <summary>
     /// Finds the groups of connected pixels that have ink.

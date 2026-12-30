@@ -41,7 +41,8 @@ internal class BitPixelReader : IDisposable
             {
                 var pixel = _data.ptr + _data.stride * y + x / 8;
                 var bit = (*pixel >> (7 - x % 8)) & 1;
-                return bit == 1;
+                // Normally 0 is black, unless the color space is inverted
+                return bit == 0 ^ _data.invertColorSpace;
             }
             throw new InvalidOperationException();
         }
