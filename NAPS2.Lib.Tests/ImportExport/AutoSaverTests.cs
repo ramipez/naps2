@@ -361,7 +361,7 @@ public class AutoSaverTests : ContextualTests
         };
 
         var save1 = _autoSaver.Save(settings,
-            CreateScannedImages(ImageResources.dog, ImageResources.dog_gray).ToAsyncEnumerable()).ToListAsync();
+            CreateScannedImages(ImageResources.dog_b_p300, ImageResources.dog_b_n300).ToAsyncEnumerable()).ToListAsync();
         var save2 = _autoSaver.Save(settings,
             CreateScannedImages(ImageResources.dog_bw).ToAsyncEnumerable()).ToListAsync();
         await save1;
@@ -373,7 +373,7 @@ public class AutoSaverTests : ContextualTests
             .PageCount == 2
             ? (P("test1.pdf"), P("test2.pdf"))
             : (P("test2.pdf"), P("test1.pdf"));
-        PdfAsserts.AssertImages(twoPagePath, ImageResources.dog, ImageResources.dog_gray);
+        PdfAsserts.AssertImages(twoPagePath, ImageResources.dog_b_p300, ImageResources.dog_b_n300);
         PdfAsserts.AssertImages(onePagePath, ImageResources.dog_bw);
     }
 

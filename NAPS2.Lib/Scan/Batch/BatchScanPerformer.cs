@@ -348,8 +348,20 @@ public class BatchScanPerformer : IBatchScanPerformer
                 _config.Get(c => c.PdfSettings.Encryption),
                 _config.Get(c => c.PdfSettings.Compat),
                 _config.Get(c => c.PdfSettings.Compression));
-            bool success = await _pdfExporter.Export(reservation.Name, images, exportParams,
-                _config.DefaultOcrParams(), _cancelToken);
+            var ocrParams = _config.DefaultOcrParams();
+            // If the document was recognized its images are already straightened
+            var imagesToExport = images.Select(x =>
+                document != null ? x.Clone() : OcrDeskewer.Deskew(_pdfExporter.ScanningContext, x, ocrParams)).ToList();
+            bool success;
+            try
+            {
+                success = await _pdfExporter.Export(reservation.Name, imagesToExport, exportParams, ocrParams,
+                    _cancelToken);
+            }
+            finally
+            {
+                imagesToExport.ForEach(x => x.Dispose());
+            }
             if (success && document?.QrCodes.Any() == true)
             {
                 QrTextFile.Write(Path.ChangeExtension(reservation.Name, QrTextFile.EXTENSION), document);

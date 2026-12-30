@@ -44,10 +44,18 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         {
             var extractor = new DocumentDataExtractor(getKeywords(), currentDate);
             var pages = await ReadPages(images, extractor, ocrParams, progress);
-            if (progress.IsCancellationRequested) return [];
-
-            var documents = separatePages ? pages.Select(x => new List<Page> { x }).ToList() : SplitPages(pages, separateInvoices);
-            return NameDocuments(documents, combine: !separatePages);
+            try
+            {
+                if (progress.IsCancellationRequested) return [];
+                var documents = separatePages
+                    ? pages.Select(x => new List<Page> { x }).ToList()
+                    : SplitPages(pages, separateInvoices);
+                return NameDocuments(documents, combine: !separatePages);
+            }
+            finally
+            {
+                DisposeImages(pages);
+            }
 
             List<RecognizedDocument> NameDocuments(List<List<Page>> splitDocuments, bool combine)
             {
@@ -128,6 +136,8 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         {
             var extractor = new DocumentDataExtractor(getKeywords(), DateTime.Now);
             var pages = await ReadPages(images, extractor, ocrParams, progress, readStamps);
+            // Only the data is needed
+            DisposeImages(pages);
             if (progress.IsCancellationRequested) return [];
 
             var groups = new List<List<Page>>();
@@ -184,7 +194,18 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         {
             if (cancelToken.IsCancellationRequested) break;
             using var rendered = image.Render();
-            tasks.Add(CreatePage(image, BarcodeDetector.DetectQrCodes(rendered), rendered));
+            var qrCodes = DetectQrCodes(image, rendered);
+            bool canDeskew = CanUseOcr(ocrParams) && !OcrDeskewer.IsDeskewed(image) && !HasPdfText(image);
+            if (canDeskew && OcrDeskewer.GetTransform(rendered) is { } transform)
+            {
+                var deskewed = image.WithTransform(transform);
+                using var renderedDeskewed = deskewed.Render();
+                tasks.Add(CreatePage(deskewed, qrCodes, renderedDeskewed));
+            }
+            else
+            {
+                tasks.Add(CreatePage(image.Clone(), qrCodes, rendered));
+            }
         }
         return await Task.WhenAll(tasks);
 
@@ -217,6 +238,25 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             progress.Report(Interlocked.Increment(ref pagesDone), images.Count);
             return page;
         }
+    }
+
+    private static List<QrCode> DetectQrCodes(ProcessedImage image, IMemoryImage rendered)
+    {
+        var qrCodes = BarcodeDetector.DetectQrCodes(rendered);
+        if (qrCodes.Count == 0 && image.TransformState.Transforms is [RotationTransform rotation] && OcrDeskewer.IsDeskewed(image))
+        {
+            // Straightening the page slightly blurs it, which can affect small QR codes
+            using var original = image.WithNoTransforms();
+            using var renderedOriginal = original.Render()
+                .PerformTransform(new RotationTransform(Math.Round(rotation.Angle / 90) * 90));
+            qrCodes = BarcodeDetector.DetectQrCodes(renderedOriginal);
+        }
+        return qrCodes.ToList();
+    }
+
+    private static void DisposeImages(IEnumerable<Page> pages)
+    {
+        foreach (var page in pages) page.Image.Dispose();
     }
 
     private static List<List<Page>> SplitPages(IEnumerable<Page> pages, bool separateInvoices)
@@ -265,8 +305,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     private static int CountFields(DocumentData data) =>
         new[] { data.Town != null, data.HasSubject, data.InvoiceDate != null }.Count(x => x);
 
-    private bool HasPdfText(ProcessedImage image) =>
-        !string.IsNullOrWhiteSpace(PdfExporter.ReadPdfText(image, scanningContext.Logger));
+    private bool HasPdfText(ProcessedImage image) => OcrDeskewer.HasPdfText(scanningContext, image);
 
     /// <summary>
     /// Gets the text of the page with OCR even if it's a PDF that already has text.
@@ -275,8 +314,12 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         CancellationToken cancelToken)
     {
         if (cancelToken.IsCancellationRequested) return ("", 0);
-        using var rendered = image.Render();
-        return await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken, true);
+        using var original = image.Render();
+        using var deskewed = OcrDeskewer.IsDeskewed(image) || OcrDeskewer.GetTransform(original) is not { } transform
+            ? image.Clone()
+            : image.WithTransform(transform);
+        using var rendered = deskewed.Render();
+        return await ReadTextInAnyOrientation(deskewed, rendered, ocrParams, cancelToken, true);
     }
 
     private static ProcessedImage Rotate(ProcessedImage image, int rotation) =>
@@ -414,8 +457,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         return text.ToString();
     }
 
-    private bool CanUseOcr(OcrParams ocrParams) =>
-        scanningContext.OcrEngine != null && !string.IsNullOrEmpty(ocrParams.LanguageCode);
+    private bool CanUseOcr(OcrParams ocrParams) => OcrDeskewer.IsOcrEnabled(scanningContext, ocrParams);
 
     private async Task<PageText> ReadRotatedText(ProcessedImage image, int rotation, OcrParams ocrParams,
         CancellationToken cancelToken)

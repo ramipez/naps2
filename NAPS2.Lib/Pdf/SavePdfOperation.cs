@@ -118,13 +118,24 @@ internal class SavePdfOperation : OperationBase
                     InvokeStatusChanged();
 
                     var progress = new ProgressHandler(singleFile ? OnProgress : null, CancelToken);
-                    result = await RunWithRetry(async () =>
-                            await WaitForFileNotInUse(currentFileName) &&
-                            await _pdfExporter.Export(currentFileName, imagesForFile,
-                                new PdfExportParams(pdfSettings.Metadata.Substitute(_nameManager, context.DateTime),
-                                    pdfSettings.Encryption, pdfSettings.Compat, pdfSettings.Compression),
-                                ocrParams, progress),
-                        GetSaveErrorMessage);
+                    // If the document was recognized its images are already straightened
+                    var imagesToExport = imagesForFile
+                        .Select(x => document != null ? x.Clone() : OcrDeskewer.Deskew(_pdfExporter.ScanningContext, x, ocrParams))
+                        .ToList();
+                    try
+                    {
+                        result = await RunWithRetry(async () =>
+                                await WaitForFileNotInUse(currentFileName) &&
+                                await _pdfExporter.Export(currentFileName, imagesToExport,
+                                    new PdfExportParams(pdfSettings.Metadata.Substitute(_nameManager, context.DateTime),
+                                        pdfSettings.Encryption, pdfSettings.Compat, pdfSettings.Compression),
+                                    ocrParams, progress),
+                            GetSaveErrorMessage);
+                    }
+                    finally
+                    {
+                        imagesToExport.ForEach(x => x.Dispose());
+                    }
                     if (!result)
                     {
                         break;

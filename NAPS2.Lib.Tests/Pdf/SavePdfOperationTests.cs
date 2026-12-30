@@ -351,7 +351,7 @@ public class SavePdfOperationTests : ContextualTests
         var ocrParams = new OcrParams("eng", OcrMode.Fast, 0);
 
         var op1 = CreateOperation();
-        Assert.True(Start(op1, P("test$(n).pdf"), CreateScannedImages(ImageResources.dog, ImageResources.dog_gray),
+        Assert.True(Start(op1, P("test$(n).pdf"), CreateScannedImages(ImageResources.dog_b_p300, ImageResources.dog_b_n300),
             ocrParams: ocrParams));
         var op2 = CreateOperation();
         Assert.True(Start(op2, P("test$(n).pdf"), CreateScannedImages(ImageResources.dog_bw), ocrParams: ocrParams));
@@ -360,8 +360,37 @@ public class SavePdfOperationTests : ContextualTests
 
         Assert.Equal(P("test1.pdf"), op1.FirstFileSaved);
         Assert.Equal(P("test2.pdf"), op2.FirstFileSaved);
-        PdfAsserts.AssertImages(P("test1.pdf"), ImageResources.dog, ImageResources.dog_gray);
+        PdfAsserts.AssertImages(P("test1.pdf"), ImageResources.dog_b_p300, ImageResources.dog_b_n300);
         PdfAsserts.AssertImages(P("test2.pdf"), ImageResources.dog_bw);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ocr_DeskewsFirst(bool ocr)
+    {
+        // The images in the other tests with OCR are already straight, so they aren't changed
+        SetUpFakeOcr(new() { { LoadImage(ImageResources.deskewed), "hello" } }, delay: 0);
+        var path = P("test.pdf");
+
+        var op = CreateOperation();
+        Assert.True(Start(op, path, CreateScannedImages(ImageResources.skewed),
+            ocrParams: ocr ? TestOcrParams : OcrParams.Empty));
+        Assert.True(await op.Success);
+
+        // Large images with text have more differences because of the compression
+        PdfAsserts.AssertImages(path, 10, ocr ? ImageResources.deskewed : ImageResources.skewed);
+        if (ocr) PdfAsserts.AssertContainsTextOnce("hello", path);
+    }
+
+    [Fact]
+    public async Task DocumentName_DeskewsFirst()
+    {
+        SetUpFakeOcr(new() { { LoadImage(ImageResources.deskewed), PERSON_TEXT } }, delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.skewed));
+
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), 10, ImageResources.deskewed);
     }
 
     private const string PERSON_TEXT = "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678";
@@ -404,10 +433,10 @@ public class SavePdfOperationTests : ContextualTests
     {
         SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
 
-        var op = await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog));
+        var op = await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog_b_p300));
 
         Assert.Equal(P($"{PERSON_FILE}.pdf"), op.FirstFileSaved);
-        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog_b_p300);
         // Without a QR code there's no text file
         Assert.Single(Folder.GetFiles());
         // The OCR should be reused for the PDF
@@ -419,13 +448,13 @@ public class SavePdfOperationTests : ContextualTests
     {
         SetUpFakeOcr(ifNoMatch: PERSON_TEXT, delay: 0, splitWords: true);
 
-        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog, ImageResources.dog_gray),
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog_b_p300, ImageResources.dog_b_n300),
             new PdfSettings { SinglePagePdfs = true }, overwriteMode: OverwriteMode.Force);
         await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog_bw),
             overwriteMode: OverwriteMode.Confirmed);
 
-        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog);
-        PdfAsserts.AssertImages(P($"{PERSON_FILE}.1.pdf"), ImageResources.dog_gray);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog_b_p300);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.1.pdf"), ImageResources.dog_b_n300);
         PdfAsserts.AssertImages(P($"{PERSON_FILE}.2.pdf"), ImageResources.dog_bw);
     }
 
@@ -505,7 +534,7 @@ public class SavePdfOperationTests : ContextualTests
         SetUpFakeOcr(ifNoMatch: "nada", delay: 0, splitWords: true);
 
         await SaveDocument(P("$(municipio)/$(obrasocial)/$(presentacion)/$(factura) $(emision).pdf"),
-            CreateScannedImages(ImageResources.dog));
+            CreateScannedImages(ImageResources.dog_b_p300));
 
         Assert.True(File.Exists(P("SIN PUEBLO/SIN OBRA SOCIAL/SIN PRESENTACION/SIN NUMERO SIN EMISION.pdf")));
     }
@@ -516,14 +545,14 @@ public class SavePdfOperationTests : ContextualTests
         const string town = "Municipalidad de Tandil\n";
         SetUpFakeOcr(new()
         {
-            { LoadImage(ImageResources.dog), town + "Obra Social: OSDE" },
-            { LoadImage(ImageResources.dog_gray), "continuación sin datos" },
+            { LoadImage(ImageResources.dog_b_p300), town + "Obra Social: OSDE" },
+            { LoadImage(ImageResources.dog_b_n300), "continuación sin datos" },
             { LoadImage(ImageResources.dog_bw), PERSON_TEXT },
             { LoadImage(ImageResources.cat), town + "Obra Social: OSDE otra" }
         }, delay: 0, splitWords: true);
 
         await SaveDocument(P("$(doc).pdf"),
-            CreateScannedImages(ImageResources.dog, ImageResources.dog_gray, ImageResources.dog_bw, ImageResources.cat));
+            CreateScannedImages(ImageResources.dog_b_p300, ImageResources.dog_b_n300, ImageResources.dog_bw, ImageResources.cat));
 
         Assert.Equal(2, Folder.GetFiles().Length);
         PdfAsserts.AssertPageCount(3, P("TANDIL-OSDE-2024-03-07.pdf"));
@@ -568,11 +597,11 @@ public class SavePdfOperationTests : ContextualTests
     {
         SetUpFakeOcr(new()
         {
-            { LoadImage(ImageResources.dog), "Municipalidad de Tandil\nOBRA SOCIAL DEL PERSONAL DE EJEMPLOS" },
+            { LoadImage(ImageResources.dog_b_p300), "Municipalidad de Tandil\nOBRA SOCIAL DEL PERSONAL DE EJEMPLOS" },
             { LoadImage(ImageResources.dog_bw), "Municipalidad de Tandil\nOBRA SOCIAL DE PINTORES Y ELECTRICISTAS" }
         }, delay: 0, splitWords: true);
 
-        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog, ImageResources.dog_bw));
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog_b_p300, ImageResources.dog_bw));
 
         PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE-2024-03-07.pdf"));
         PdfAsserts.AssertPageCount(1, P("TANDIL-OSPE-2024-03-07.1.pdf"));
@@ -590,10 +619,10 @@ public class SavePdfOperationTests : ContextualTests
         }
 
         await SaveDocument(P("$(doc).pdf"),
-            [FromFile(ImageResources.dog, "a.pdf"), FromFile(ImageResources.dog_gray, "b.pdf")]);
+            [FromFile(ImageResources.dog_b_p300, "a.pdf"), FromFile(ImageResources.dog_b_n300, "b.pdf")]);
 
-        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.pdf"), ImageResources.dog);
-        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.1.pdf"), ImageResources.dog_gray);
+        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.pdf"), ImageResources.dog_b_p300);
+        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.1.pdf"), ImageResources.dog_b_n300);
     }
 
     private const string UPSIDE_DOWN_TEXT = "SNN :elouejsig OZNvs :ozew uen :opiyedy eg [90S eiqo ap [epos uozew yoyo";
@@ -628,15 +657,15 @@ public class SavePdfOperationTests : ContextualTests
     {
         SetUpFakeOcr(new()
         {
-            { LoadImage(ImageResources.dog), PERSON_TEXT + "\nFecha: 01/03/2024 Domicilio: Calle 1" },
-            { LoadImage(ImageResources.dog).PerformTransform(new RotationTransform(180)), UPSIDE_DOWN_TEXT }
+            { LoadImage(ImageResources.dog_b_p300), PERSON_TEXT + "\nFecha: 01/03/2024 Domicilio: Calle 1" },
+            { LoadImage(ImageResources.dog_b_p300).PerformTransform(new RotationTransform(180)), UPSIDE_DOWN_TEXT }
         }, delay: 0, splitWords: true);
         var upsideDown = ScanningContext.CreateProcessedImage(
-            LoadImage(ImageResources.dog).PerformTransform(new RotationTransform(180)));
+            LoadImage(ImageResources.dog_b_p300).PerformTransform(new RotationTransform(180)));
 
         await SaveDocument(P("$(doc).pdf"), [upsideDown]);
 
-        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), ImageResources.dog_b_p300);
     }
 
     [Fact]
@@ -644,8 +673,8 @@ public class SavePdfOperationTests : ContextualTests
     {
         SetUpFakeOcr(ifNoMatch: UPSIDE_DOWN_TEXT, delay: 0, splitWords: true);
 
-        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog));
+        await SaveDocument(P("$(doc).pdf"), CreateScannedImages(ImageResources.dog_b_p300));
 
-        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.pdf"), ImageResources.dog);
+        PdfAsserts.AssertImages(P("SIN PUEBLO-2024-03-07.pdf"), ImageResources.dog_b_p300);
     }
 }
