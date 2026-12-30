@@ -494,7 +494,7 @@ public class SavePdfOperationTests : ContextualTests
     [Fact]
     public async Task DocumentPlaceholders_FoldersAndInvoices()
     {
-        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE\nRECIBIDO\n12 NOV 2023", delay: 0,
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE\nRECIBIDO\n12/11/2023", delay: 0,
             splitWords: true);
 
         await SaveDocument(P("$(municipio)/$(obrasocial)/$(factura) $(emision) $(presentacion).pdf"), [

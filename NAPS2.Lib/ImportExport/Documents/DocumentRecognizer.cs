@@ -14,6 +14,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     // Reading the stamp at different sizes is a simple way to detect OCR errors
     private static readonly int[] StampResolutions = [300, 375, 250, 450, 200];
     private const int MIN_EQUAL_READINGS = 3;
+    private const int MIN_SHAPE_READINGS = 2;
 
     // Limits the pages that are kept in memory and the OCR processes that run at the same time
     private readonly SemaphoreSlim _stampPageSemaphore = new(Math.Max(1, Environment.ProcessorCount / 2));
@@ -379,7 +380,8 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         async Task<bool> IsDateInPage()
         {
             using var pageImage = finder!.GetImage(finder.WholePage, StampResolutions[0]);
-            return extractor.HasDate(await ReadStampText(pageImage), dateInText!.Value);
+            var (text, shapeDates) = await ReadStampText(pageImage, StampResolutions[0]);
+            return shapeDates.Contains(dateInText!.Value) || extractor.HasNumericDate(text, dateInText.Value);
         }
 
         async Task<DateTime?> ReadStampDate(StampFinder.Area stamp)
@@ -392,31 +394,35 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
 
         async Task<(DateTime? Date, bool IsUpright)> ReadDate(StampFinder.Area area)
         {
-            // The date must be read several times, without reading a different one
-            DateTime? date = null;
-            int readings = 0;
+            // The date must be read several times. OCR can always make the same mistake with the digits of the day, so if the
+            // month is a word the day must also be confirmed by their shape.
+            var numericDates = new List<DateTime>();
+            var ocrDates = new List<DateTime>();
+            var shapeDates = new List<DateTime>();
             bool isUpright = false;
             for (int i = 0; i < StampResolutions.Length; i++)
             {
                 using var stampImage = finder!.GetImage(area, StampResolutions[i]);
-                var stampText = await ReadStampText(stampImage);
+                var (stampText, newShapeDates) = await ReadStampText(stampImage, StampResolutions[i]);
                 isUpright |= DocumentDataExtractor.HasCommonWords(stampText);
-                var newDate = extractor.ExtractStampDate(stampText, invoiceDate);
-                if (newDate != null)
+                if (newShapeDates.Distinct().ToList() is [var shapeDate]) shapeDates.Add(shapeDate);
+                if (extractor.ExtractStampDate(stampText, invoiceDate) is { } ocrDate)
                 {
-                    if (date != null && date != newDate) break;
-                    date = newDate;
-                    if (++readings == MIN_EQUAL_READINGS) return (date, true);
+                    (extractor.HasNumericDate(stampText, ocrDate) ? numericDates : ocrDates).Add(ocrDate);
                 }
-                else if (date == null && i > 0)
+                if (shapeDates.Count == 0 && numericDates.Count == 0 && ocrDates.Count == 0 && i > 0) break;
+                if (numericDates.Concat(shapeDates).Distinct().Count() > 1) break;
+                if (numericDates.Count >= MIN_EQUAL_READINGS) return (numericDates[0], true);
+                if (shapeDates.Count >= MIN_SHAPE_READINGS &&
+                    shapeDates.Count + ocrDates.Count(x => x == shapeDates[0]) >= MIN_EQUAL_READINGS)
                 {
-                    break;
+                    return (shapeDates[0], true);
                 }
             }
             return (null, isUpright);
         }
 
-        async Task<string> ReadStampText(IMemoryImage stampImage)
+        async Task<(string Text, List<DateTime> ShapeDates)> ReadStampText(IMemoryImage stampImage, int dpi)
         {
             var tempPath = Path.Combine(scanningContext.TempFolderPath, Path.GetRandomFileName() + ".png");
             await _stampOcrSemaphore.WaitAsync();
@@ -424,7 +430,10 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             {
                 stampImage.Save(tempPath, ImageFileFormat.Png);
                 var result = await engine.ProcessImage(scanningContext, tempPath, ocrParams, cancelToken);
-                return result == null ? "" : JoinSparseLines(result.Lines);
+                if (result == null) return ("", []);
+                var lines = JoinSparseLines(result.Lines);
+                return (string.Join("\n", lines.Select(x => string.Join(" ", x.Select(y => y.Text)))),
+                    ReadDatesByShape(stampImage, dpi, lines, invoiceDate, extractor));
             }
             finally
             {
@@ -435,26 +444,50 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     }
 
     /// <summary>
-    /// Gets the text of the lines, joining the ones that are next to each other as they can be parts of the same date.
+    /// Gets the dates that have the month as a word, reading the day from the shape of its digits.
     /// </summary>
-    private static string JoinSparseLines(IEnumerable<OcrResultElement> lines)
+    private static List<DateTime> ReadDatesByShape(IMemoryImage image, int dpi, List<List<OcrResultElement>> lines,
+        DateTime invoiceDate, DocumentDataExtractor extractor)
     {
-        var text = new StringBuilder();
+        var dates = new List<DateTime>();
+        StampDayReader? dayReader = null;
+        foreach (var line in lines)
+        {
+            var words = line.SelectMany(x => x.Children).ToList();
+            for (int i = 0; i < words.Count; i++)
+            {
+                if (!DocumentDataExtractor.IsStampMonth(words[i].Text)) continue;
+                dayReader ??= new StampDayReader(image, dpi);
+                if (dayReader.ReadDay(words[i].Bounds) is not { } day) continue;
+                var text = $"{day:00} {string.Join(" ", words.Skip(i).Select(x => x.Text))}";
+                if (extractor.ExtractStampDate(text, invoiceDate) is { } date) dates.Add(date);
+            }
+        }
+        return dates;
+    }
+
+    /// <summary>
+    /// Joins the lines that are next to each other, as they can be parts of the same date.
+    /// </summary>
+    private static List<List<OcrResultElement>> JoinSparseLines(IEnumerable<OcrResultElement> lines)
+    {
+        var joined = new List<List<OcrResultElement>>();
         OcrResultElement? previous = null;
         foreach (var line in lines)
         {
+            bool isSameLine = false;
             if (previous != null)
             {
                 var (a, b) = (previous.Bounds, line.Bounds);
                 int overlap = Math.Min(a.y + a.h, b.y + b.h) - Math.Max(a.y, b.y);
                 int distance = b.x - (a.x + a.w);
-                bool isSameLine = overlap > Math.Min(a.h, b.h) / 2 && Math.Abs(distance) < Math.Max(a.h, b.h);
-                text.Append(isSameLine ? ' ' : '\n');
+                isSameLine = overlap > Math.Min(a.h, b.h) / 2 && Math.Abs(distance) < Math.Max(a.h, b.h);
             }
-            text.Append(line.Text);
+            if (!isSameLine) joined.Add([]);
+            joined[joined.Count - 1].Add(line);
             previous = line;
         }
-        return text.ToString();
+        return joined;
     }
 
     private bool CanUseOcr(OcrParams ocrParams) => OcrDeskewer.IsOcrEnabled(scanningContext, ocrParams);

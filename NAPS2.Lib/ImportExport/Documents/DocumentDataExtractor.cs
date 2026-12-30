@@ -43,8 +43,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
 
     private static readonly Regex StampDateWithErrorsPattern = new(
         // A single digit must be at the start, as otherwise it can be the second one of a day that wasn't read correctly
-        @"(?<!\d)(\d ?\d|(?<=^|\n)\d)[ \-/.,]*([EF]N[EF]|F[EF][B8]|MAR|ABR|MA[YV]|JUN|JUL|AG?[O0]|SEP|SET|[O0]CT|N[O0]V|DIC)[A-Z]*[ \-/.,]*" +
+        @"(?<!\d)(\d ?\d|(?<=^|\n)\d)[ \-/.,]*([EF]N[EF]|F[EF][B8]|MAR|ABR|MA[YV]|JUN|JUL|AG?[O0]|SEP|SET|[O0]CT|N[O0]V|D[I1L][CG])[A-Z]*[ \-/.,]*" +
         @"([\dO]{2,4})(?![\dO])");
+
+    private static readonly Regex StampMonthPattern = new(
+        @"^([EF]N[EF]|F[EF][B8]|MAR|ABR|MA[YV]|JUN|JUL|AG?[O0]|SEP|SET|[O0]CT|N[O0]V|D[I1L][CG])");
 
     private static readonly Regex CommonWords = new(
         @"(?<!\w)(DE|DEL|LA|LAS|LOS|POR|FECHA|TOTAL|SUBTOTAL|IMPORTE|CUIT|IVA|COMPROBANTE|OBRA|SOCIAL|ENTRADA|RECIBIDO|RECEPCION)(?!\w)");
@@ -114,6 +117,10 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
 
     private static readonly Regex InsurerNameEnd = new(
         @"\s+DE\s+LA\s+REP(?:UBLICA(?:\s+ARGENTINA)?)?\.?$|(?:\s+(?:DEL?|LA|LAS|LOS|EL|Y|E))+$");
+
+    // E.g. "R-NOS: 110503" or "RNOS 1-1050-3"
+    private static readonly Regex InsurerRegistryNumber =
+        new(@"(?<!\w)R[-. ]?N[-. ]?O[-. ]?S[.: ]*(\d-?\d{4}-?\d)(?![\d-])");
 
     private static readonly Regex NoInsurer = new(@"^(?:NO|NINGUNA|SIN|PARTICULAR|S/)(?!\w)");
 
@@ -202,6 +209,13 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
                 personName = null;
                 personDni = null;
             }
+        }
+
+        // The name can be incomplete, but the number in the registry of insurers is short and easy to read
+        if (InsurerRegistryNumber.Matches(folded).Select(x => HealthInsurerName.GetFullName(x.Groups[1].Value.Replace("-", "")))
+                .WhereNotNull().Distinct().ToList() is [var registeredName])
+        {
+            insurer = keywords.GetHealthInsurerName(registeredName);
         }
 
         // The CUITs in the user's lists are exact, so they have priority over the names in the text
@@ -609,14 +623,15 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     public static bool HasCommonWords(string text) => CommonWords.Matches(TextFolding.Fold(text)).Count >= 3;
 
     /// <summary>
-    /// Whether the text has the date in any of the numeric or stamp formats.
+    /// Whether the text has the date with the month as a number.
     /// </summary>
-    public bool HasDate(string text, DateTime date)
-    {
-        var folded = TextFolding.Fold(text);
-        return FindStampDates(folded).Any(x => x.Date == date) ||
-               NumericDatePattern.Matches(folded).Any(x => ParseNumericDate(x) == date);
-    }
+    public bool HasNumericDate(string text, DateTime date) =>
+        NumericDatePattern.Matches(TextFolding.Fold(text)).Any(x => ParseNumericDate(x) == date);
+
+    /// <summary>
+    /// Whether the word is a month as written in stamps, allowing common OCR errors.
+    /// </summary>
+    public static bool IsStampMonth(string word) => StampMonthPattern.IsMatch(TextFolding.Fold(word));
 
     /// <summary>
     /// Parses a date where the year can have OCR errors (e.g. "7073" or "203" instead of "2023"). This is only possible as
@@ -685,6 +700,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             "SET" => "SEP",
             "AO" => "AGO",
             "MAV" => "MAY",
+            "D1C" or "DLC" or "DIG" or "D1G" or "DLG" => "DIC",
             var x => x
         };
         return Array.FindIndex(Months, x => x.StartsWith(month)) + 1;
