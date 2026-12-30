@@ -19,7 +19,12 @@ public class PlaceholdersForm : EtoDialogBase
             (NameManager.NUMBER_3_DIGITS, UiStrings.AutoIncrementing3Digit),
             (NameManager.NUMBER_2_DIGITS, UiStrings.AutoIncrementing2Digit),
             (NameManager.NUMBER_1_DIGIT, UiStrings.AutoIncrementing1Digit),
-            (NameManager.DOCUMENT, UiStrings.DocumentPlaceholder)
+            (NameManager.DOCUMENT, UiStrings.DocumentPlaceholder),
+            (NameManager.DOCUMENT_TOWN, UiStrings.DocumentTownPlaceholder),
+            (NameManager.DOCUMENT_HEALTH_INSURER, UiStrings.DocumentHealthInsurerPlaceholder),
+            (NameManager.DOCUMENT_INVOICE_NUMBER, UiStrings.DocumentInvoiceNumberPlaceholder),
+            (NameManager.DOCUMENT_INVOICE_DATE, UiStrings.DocumentInvoiceDatePlaceholder),
+            (NameManager.DOCUMENT_RECEPTION_DATE, UiStrings.DocumentReceptionDatePlaceholder)
         };
 
     private readonly NameManager _nameManager;

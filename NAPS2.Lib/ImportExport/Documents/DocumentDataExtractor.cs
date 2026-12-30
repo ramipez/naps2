@@ -49,6 +49,16 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex CommonWords = new(
         @"(?<!\w)(DE|DEL|LA|LAS|LOS|POR|FECHA|TOTAL|SUBTOTAL|IMPORTE|CUIT|IVA|COMPROBANTE|OBRA|SOCIAL|ENTRADA|RECIBIDO|RECEPCION)(?!\w)");
 
+    // E.g. "Punto de Venta: 00003 Comp. Nro: 00001234"
+    private static readonly Regex PointOfSaleNumberPattern = new(
+        @"PUNTO\s+DE\s+VENTA\s*[:.]?\s*(\d{4,5})\s+COMP[.\s]*N(?:RO|UMERO|[°º])\s*[:.]*\s*(\d{8})(?!\d)");
+
+    // E.g. "Factura B N° 0003-00001234"
+    private static readonly Regex InvoiceNumberPattern = new(
+        @"(?<!\w)(?:N(?:RO|UMERO)?\s*[°º.:]*|FACTURA(?:\s+[""']?[ABCEM][""']?)?)[ \t]*[:.]?[ \t]*(\d{4,5})[ \t]?-[ \t]?(\d{8})(?!\d)");
+
+    private static readonly Regex OtherNumberLabel = new(@"(?<!\w)(?:REMITO|RECIBO|ASOCIAD[OA]S?|ORDEN|EXPEDIENTE)(?!\w)");
+
     private static readonly Regex DateLabel = new(@"(?<!\w)FECHA[ \t]*:[ \t]*(?=\d)");
 
     private static readonly Regex InvoiceTitle = new(
@@ -207,6 +217,9 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             PersonSurname = personName?.Surname,
             PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
+            InvoiceNumber = invoice != null ? invoice.Number ?? FindInvoiceNumber(folded)
+                : invoiceDate != null || InvoiceTitle.IsMatch(folded) ? FindInvoiceNumber(folded)
+                : null,
             InvoiceDate = invoiceDate,
             ReceptionDate = invoice != null || invoiceDate != null || InvoiceTitle.IsMatch(folded)
                 ? FindReceptionDate(folded, invoiceDate)
@@ -223,6 +236,24 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static DocumentKeywords.Keyword? FindByCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords,
         IEnumerable<string> cuits) =>
         cuits.Select(cuit => keywords.FirstOrDefault(x => x.Cuits.Contains(cuit))).FirstOrDefault(x => x != null);
+
+    /// <summary>
+    /// Gets the number of the invoice, or null if there isn't one or there are several and it isn't clear which one it is.
+    /// </summary>
+    private static string? FindInvoiceNumber(string folded)
+    {
+        var matches = PointOfSaleNumberPattern.Matches(folded).ToList();
+        if (matches.Count == 0)
+        {
+            matches = InvoiceNumberPattern.Matches(folded).Where(x =>
+            {
+                int lineStart = x.Index == 0 ? 0 : folded.LastIndexOf('\n', x.Index - 1) + 1;
+                return !OtherNumberLabel.IsMatch(folded.Substring(lineStart, x.Index - lineStart));
+            }).ToList();
+        }
+        var numbers = matches.Select(x => $"{x.Groups[1].Value.PadLeft(5, '0')}-{x.Groups[2].Value}").Distinct().ToList();
+        return numbers.Count == 1 ? numbers[0] : null;
+    }
 
     private string? FindTown(string text, string folded)
     {

@@ -22,6 +22,13 @@ public class InvoiceQrCode
             DateTimeStyles.None, out var date)
             ? date
             : null;
+        // The point of sale and the number have at most 5 and 8 digits
+        if (int.TryParse(GetField("ptoVta"), out int pointOfSale) && pointOfSale is > 0 and <= 99999 &&
+            int.TryParse(GetField("nroCmp"), out int invoiceNumber) && invoiceNumber is > 0 and <= 99999999)
+        {
+            Number = $"{pointOfSale:D5}-{invoiceNumber:D8}";
+        }
+        InvoiceType = GetField("tipoCmp");
         var type = GetField("tipoDocRec");
         var number = GetField("nroDocRec");
         if (type is DOCUMENT_TYPE_CUIT or DOCUMENT_TYPE_CUIL && number is { Length: 11 })
@@ -41,6 +48,16 @@ public class InvoiceQrCode
     public string? IssuerCuit { get; }
 
     public DateTime? Date { get; }
+
+    /// <summary>
+    /// The number including the point of sale, e.g. "00003-00001234".
+    /// </summary>
+    public string? Number { get; }
+
+    /// <summary>
+    /// The code of the type of document (e.g. invoice or credit note), as different types can have the same number.
+    /// </summary>
+    public string? InvoiceType { get; }
 
     /// <summary>
     /// The CUIT or DNI of the recipient, or null if it isn't identified.

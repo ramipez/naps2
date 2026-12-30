@@ -312,9 +312,26 @@ public class DocumentDataExtractorTests : ContextualTests
             extractor.ExtractUnlabelledStampDate(text, new DateTime(2026, 3, 28))?.ToString("yyyy-MM-dd"));
     }
 
-    internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "")
+    [Theory]
+    [InlineData("Punto de Venta: 00003 Comp. Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003\nComp. Nro: 00001234\nFac. C: 00002-00000999", "00003-00001234")]
+    [InlineData("Factura B N° 0003-00001234", "00003-00001234")]
+    [InlineData("Remito Nro: 0001-00000777\nNro. 0003 - 00001234", "00003-00001234")]
+    // It isn't clear which one it is
+    [InlineData("N° 0003-00001234\nN° 0003-00001235", null)]
+    [InlineData("Comprobante asociado: Factura B 0003-00001234", null)]
+    [InlineData("Tel: 0353-49999999", null)]
+    public void InvoiceNumber(string text, string expected)
     {
-        var json = $"{{\"ver\":1,\"fecha\":\"{date}\",\"cuit\":30123456781,\"nroCmp\":{number},\"importe\":1500.5," +
+        Assert.Equal(expected, Extract("Fecha de Emisión: 03/11/2026\n" + text).InvoiceNumber);
+        // Only invoices have a number
+        Assert.Null(Extract(text.Replace("Factura B", "")).InvoiceNumber);
+    }
+
+    internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "",
+        int pointOfSale = 3, int type = 6)
+    {
+        var json = $"{{\"ver\":1,\"fecha\":\"{date}\",\"cuit\":30123456781,\"ptoVta\":{pointOfSale},\"tipoCmp\":{type},\"nroCmp\":{number},\"importe\":1500.5," +
                    $"\"tipoDocRec\":{recipientType},\"nroDocRec\":{recipient}}}";
         return "https://www.arca.gob.ar/fe/qr/?p=" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json));
     }

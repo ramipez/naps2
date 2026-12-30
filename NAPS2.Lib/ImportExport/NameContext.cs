@@ -41,10 +41,10 @@ public record NameContext
     public bool Overwrite { get; init; }
 
     /// <summary>
-    /// The text substituted for the "$(doc)" placeholder, once the document has been recognized. If null, the
-    /// placeholder is left in the name.
+    /// The text substituted for "$(doc)" and the other placeholders about the document (e.g. "$(municipio)"), once it has
+    /// been recognized. If null, the placeholders are left in the name.
     /// </summary>
-    public string? DocumentName { get; init; }
+    public IReadOnlyDictionary<string, string>? DocumentValues { get; init; }
 
     /// <summary>
     /// If specified, numbering also skips names for which a file with this extension exists (e.g. ".txt").

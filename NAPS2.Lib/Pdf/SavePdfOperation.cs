@@ -55,7 +55,7 @@ internal class SavePdfOperation : OperationBase
         saveParams = saveParams with { BatchCount = Math.Max(saveParams.BatchCount ?? 1, imagesByFile.Length) };
         var context = NameContext.FromSaveParams(saveParams);
 
-        // With the "$(doc)" placeholder we only know each name after recognizing the document
+        // With placeholders like "$(doc)" we only know each name after recognizing the document
         bool needsDocumentName = NameManager.NeedsDocumentName(fileName);
         var reservations = Enumerable.Range(0, needsDocumentName ? 0 : imagesByFile.Length)
             .Select(i => _nameManager.Reserve(fileName, context with { BatchIndex = (context.BatchIndex ?? 0) + i }))
@@ -88,7 +88,8 @@ internal class SavePdfOperation : OperationBase
                 if (needsDocumentName)
                 {
                     documents = await _documentRecognizer.Recognize(images, ocrParams, pdfSettings.SinglePagePdfs,
-                        context.DateTime, new ProgressHandler(OnProgress, CancelToken));
+                        context.DateTime, new ProgressHandler(OnProgress, CancelToken),
+                        NameManager.NeedsSeparateInvoices(fileName));
                     imagesByFile = documents.Select(x => x.Images.ToArray()).ToArray();
                     singleFile = imagesByFile.Length == 1;
                     Status.CurrentProgress = 0;
@@ -108,7 +109,7 @@ internal class SavePdfOperation : OperationBase
                         reservations.Add(_nameManager.Reserve(fileName, context with
                         {
                             BatchIndex = null,
-                            DocumentName = document.Name,
+                            DocumentValues = document.PlaceholderValues,
                             SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
                         }));
                     }

@@ -28,6 +28,9 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     /// Recognizes the documents in the provided images. Unless separatePages is true, consecutive pages about the same
     /// subject are a single document, and all the documents that would have the same name are combined.
     ///
+    /// If separateInvoices is true, invoices are only in the same document if they have the same number (e.g. the original
+    /// and its copies).
+    ///
     /// OCR is only done if it's enabled in the provided parameters. The OCR results are cached, so exporting the same
     /// images to a PDF with the same parameters doesn't need to do it again.
     ///
@@ -35,7 +38,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     /// disposed, which doesn't affect the provided images.
     /// </summary>
     public async Task<List<RecognizedDocument>> Recognize(ICollection<ProcessedImage> images, OcrParams ocrParams,
-        bool separatePages, DateTime currentDate, ProgressHandler progress)
+        bool separatePages, DateTime currentDate, ProgressHandler progress, bool separateInvoices = false)
     {
         return await Task.Run(async () =>
         {
@@ -52,7 +55,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             var pages = await Task.WhenAll(tasks);
             if (cancelToken.IsCancellationRequested) return [];
 
-            var documents = separatePages ? pages.Select(x => new List<Page> { x }).ToList() : SplitPages(pages);
+            var documents = separatePages ? pages.Select(x => new List<Page> { x }).ToList() : SplitPages(pages, separateInvoices);
             return NameDocuments(documents, combine: !separatePages);
 
             async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered)
@@ -87,20 +90,21 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
 
             List<RecognizedDocument> NameDocuments(List<List<Page>> splitDocuments, bool combine)
             {
-                var results = new List<(string Name, bool CanCombine, List<Page> Pages)>();
-                var namesByInvoiceKey = new Dictionary<string, string>();
+                var results = new List<(string Name, DocumentData NameData, bool CanCombine, List<Page> Pages)>();
+                var namesByInvoiceKey = new Dictionary<string, (string Name, DocumentData Data)>();
                 foreach (var document in splitDocuments)
                 {
                     var data = ExtractAll(document);
-                    var name = data.GetFileNameWithoutDate();
+                    var (name, nameData) = (data.GetFileNameWithoutDate(), data);
                     var invoiceKey = document.Select(x => x.InvoiceKey).WhereNotNull().FirstOrDefault();
                     if (invoiceKey != null && data.HasSubject)
                     {
                         // The CUIT in the QR code is exact, while the name could have OCR errors
-                        name = namesByInvoiceKey.GetOrSet(invoiceKey, name);
+                        (name, nameData) = namesByInvoiceKey.GetOrSet(invoiceKey, (name, nameData));
                     }
                     int existing = combine && data.HasSubject
-                        ? results.FindIndex(x => x.CanCombine && x.Name == name && !IsHomonym(x.Pages, document))
+                        ? results.FindIndex(x => x.CanCombine && x.Name == name && !IsHomonym(x.Pages, document) &&
+                                                 (!separateInvoices || IsSameInvoice(x.Pages, document)))
                         : -1;
                     if (existing != -1)
                     {
@@ -108,7 +112,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                     }
                     else
                     {
-                        results.Add((name, data.HasSubject, document.ToList()));
+                        results.Add((name, nameData, data.HasSubject, document.ToList()));
                     }
                 }
                 return results.Select(x =>
@@ -116,8 +120,10 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                     // The invoices that are combined can have different dates, so we use the latest one
                     var invoiceDate = x.Pages.Max(page => page.Data.InvoiceDate);
                     var receptionDate = x.Pages.Max(page => page.Data.ReceptionDate);
+                    var numbers = x.Pages.Select(page => page.Data.InvoiceNumber).WhereNotNull().Distinct().ToList();
                     var data = ExtractAll(x.Pages) with
                     {
+                        InvoiceNumber = numbers.Count == 1 ? numbers[0] : null,
                         InvoiceDate = invoiceDate,
                         // If the latest invoice has no reception date, the one from a previous invoice would be confusing
                         ReceptionDate = receptionDate < invoiceDate ? null : receptionDate
@@ -126,6 +132,10 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                         data.AddDate(x.Name, currentDate),
                         x.Pages.Select(page => Rotate(page.Image, page.Rotation)).ToList(),
                         data,
+                        (data with
+                        {
+                            Town = x.NameData.Town, HealthInsurerName = x.NameData.HealthInsurerName
+                        }).GetPlaceholderValues(data.AddDate(x.Name, currentDate)),
                         x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList());
                 }).ToList();
             }
@@ -147,13 +157,14 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         });
     }
 
-    private static List<List<Page>> SplitPages(IEnumerable<Page> pages)
+    private static List<List<Page>> SplitPages(IEnumerable<Page> pages, bool separateInvoices)
     {
         var documents = new List<List<Page>>();
         foreach (var page in pages)
         {
             var current = documents.LastOrDefault();
-            if (current == null || current.Last().PdfPath != page.PdfPath || !IsSameDocument(current, page))
+            if (current == null || current.Last().PdfPath != page.PdfPath || !IsSameDocument(current, page) ||
+                separateInvoices && page.IsInvoice && !IsSameInvoice(current, [page]))
             {
                 documents.Add([page]);
             }
@@ -174,6 +185,19 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         }
         // Pages where nothing was recognized are considered a continuation of the previous page
         return document.All(x => x.Data.IsCompatibleWith(page.Data));
+    }
+
+    /// <summary>
+    /// Whether the documents have the same invoice. If a number couldn't be read they're assumed to be different.
+    /// </summary>
+    private static bool IsSameInvoice(List<Page> document1, List<Page> document2)
+    {
+        var invoice1 = document1.FirstOrDefault(x => x.IsInvoice);
+        var invoice2 = document2.FirstOrDefault(x => x.IsInvoice);
+        if (invoice1 == null && invoice2 == null) return true;
+        if (invoice1?.Data.InvoiceNumber == null || invoice1.Data.InvoiceNumber != invoice2?.Data.InvoiceNumber) return false;
+        var (type1, type2) = (invoice1.Invoice?.InvoiceType, invoice2.Invoice?.InvoiceType);
+        return type1 == null || type2 == null || type1 == type2;
     }
 
     private static int CountFields(DocumentData data) =>
@@ -384,6 +408,8 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             ? path
             : null;
 
+        public bool IsInvoice => Invoice != null || Data.InvoiceDate != null || Data.InvoiceNumber != null;
+
         public string? InvoiceKey { get; } = Invoice?.RecipientId != null
             ? $"{Invoice.IssuerCuit}-{Invoice.RecipientId}"
             : null;
@@ -394,7 +420,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
 /// A document to be saved to its own file, which can have a name that's the same as other documents.
 /// </summary>
 internal record RecognizedDocument(string Name, IReadOnlyList<ProcessedImage> Images, DocumentData Data,
-    IReadOnlyList<string> QrCodes) : IDisposable
+    IReadOnlyDictionary<string, string> PlaceholderValues, IReadOnlyList<string> QrCodes) : IDisposable
 {
     public void Dispose()
     {

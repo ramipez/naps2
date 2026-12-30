@@ -294,7 +294,8 @@ public class BatchScanPerformer : IBatchScanPerformer
                     if (NameManager.NeedsDocumentName(_savePath!))
                     {
                         var documents = await new DocumentRecognizer(_pdfExporter.ScanningContext)
-                            .Recognize(images, _config.DefaultOcrParams(), false, saveParams.DateTime, _cancelToken);
+                            .Recognize(images, _config.DefaultOcrParams(), false, saveParams.DateTime, _cancelToken,
+                                NameManager.NeedsSeparateInvoices(_savePath!));
                         try
                         {
                             foreach (var document in documents)
@@ -337,7 +338,7 @@ public class BatchScanPerformer : IBatchScanPerformer
                 nameContext = nameContext with
                 {
                     BatchIndex = null,
-                    DocumentName = document.Name,
+                    DocumentValues = document.PlaceholderValues,
                     SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
                 };
             }

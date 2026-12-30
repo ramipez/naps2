@@ -463,6 +463,54 @@ public class SavePdfOperationTests : ContextualTests
     }
 
     [Fact]
+    public async Task DocumentPlaceholders_FoldersAndInvoices()
+    {
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE\nRECIBIDO\n12 NOV 2023", delay: 0,
+            splitWords: true);
+
+        await SaveDocument(P("$(municipio)/$(obrasocial)/$(factura) $(emision) $(presentacion).pdf"), [
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781, "2023-11-03")),
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, 30123456781, "2023-12-05")),
+            // A copy, and a credit note with the same number
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781, "2023-11-03")),
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781, "2023-11-03", type: 8))
+        ]);
+
+        var folder = P("TANDIL/OSDE");
+        PdfAsserts.AssertPageCount(2, Path.Combine(folder, "00003-00000001 2023-11-03 2023-11-12.pdf"));
+        PdfAsserts.AssertPageCount(1, Path.Combine(folder, "00003-00000001 2023-11-03 2023-11-12.1.pdf"));
+        // The reception date is before the invoice, so it isn't used
+        PdfAsserts.AssertPageCount(1, Path.Combine(folder, "00003-00000002 2023-12-05.pdf"));
+        Assert.Contains("Número de factura: 00003-00000002",
+            File.ReadAllText(Path.Combine(folder, "00003-00000002 2023-12-05.txt")));
+        Assert.Equal(6, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
+    public async Task DocumentPlaceholders_CombinesInvoicesWithoutNumber()
+    {
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE", delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(obrasocial)/$(municipio) $(emision).pdf"), [
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(1, 80, 30123456781, "2023-11-03")),
+            CreateQrImage(DocumentDataExtractorTests.CreateInvoiceQr(2, 80, 30123456781, "2023-12-05"))
+        ]);
+
+        PdfAsserts.AssertPageCount(2, P("OSDE/TANDIL 2023-12-05.pdf"));
+    }
+
+    [Fact]
+    public async Task DocumentPlaceholders_NothingRecognized()
+    {
+        SetUpFakeOcr(ifNoMatch: "nada", delay: 0, splitWords: true);
+
+        await SaveDocument(P("$(municipio)/$(obrasocial)/$(presentacion)/$(factura) $(emision).pdf"),
+            CreateScannedImages(ImageResources.dog));
+
+        Assert.True(File.Exists(P("SIN PUEBLO/SIN OBRA SOCIAL/SIN PRESENTACION/SIN NUMERO SIN EMISION.pdf")));
+    }
+
+    [Fact]
     public async Task DocumentName_SplitsAndCombinesDocuments()
     {
         const string town = "Municipalidad de Tandil\n";

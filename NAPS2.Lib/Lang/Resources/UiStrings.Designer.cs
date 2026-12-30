@@ -861,6 +861,36 @@ namespace NAPS2.Lang.Resources {
             }
         }
         
+        internal static string DocumentHealthInsurerPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentHealthInsurerPlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentInvoiceDatePlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentInvoiceDatePlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentInvoiceNumberPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentInvoiceNumberPlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentReceptionDatePlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentReceptionDatePlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentTownPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentTownPlaceholder", resourceCulture);
+            }
+        }
+        
         internal static string Donate {
             get {
                 return ResourceManager.GetString("Donate", resourceCulture);

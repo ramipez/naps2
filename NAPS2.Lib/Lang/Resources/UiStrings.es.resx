@@ -567,6 +567,21 @@
   <data name="DocumentPlaceholder" xml:space="preserve">
     <value>Separar en PDF por pueblo y obra social o persona</value>
   </data>
+  <data name="DocumentHealthInsurerPlaceholder" xml:space="preserve">
+    <value>Sigla de la obra social</value>
+  </data>
+  <data name="DocumentInvoiceDatePlaceholder" xml:space="preserve">
+    <value>Fecha de emisión de la factura</value>
+  </data>
+  <data name="DocumentInvoiceNumberPlaceholder" xml:space="preserve">
+    <value>Número de factura (un PDF por factura)</value>
+  </data>
+  <data name="DocumentReceptionDatePlaceholder" xml:space="preserve">
+    <value>Fecha de presentación o entrada (sello)</value>
+  </data>
+  <data name="DocumentTownPlaceholder" xml:space="preserve">
+    <value>Municipio que hace la factura</value>
+  </data>
   <data name="RecognizingDocument" xml:space="preserve">
     <value>Reconociendo documento...</value>
   </data>

@@ -112,6 +112,18 @@ public class ExportControllerTests : ContextualTests
     }
 
     [Fact]
+    public async Task SavePdf_DocumentFolder()
+    {
+        // The folder doesn't exist yet, so it can't be used in a dialog
+        _config.Run.Set(c => c.PdfSettings.DefaultFileName, P("$(municipio)/test.pdf"));
+
+        Assert.True(await _controller.SavePdf(CreateUiImages(ImageResources.dog), _notify));
+
+        _dialogHelper.DidNotReceiveWithAnyArgs().PromptToSavePdf(default, out _);
+        PdfAsserts.AssertImages(P("SIN PUEBLO/test.pdf"), ImageResources.dog);
+    }
+
+    [Fact]
     public async Task SavePdf_SinglePagePdfs()
     {
         _config.Run.Set(c => c.PdfSettings.SinglePagePdfs, true);

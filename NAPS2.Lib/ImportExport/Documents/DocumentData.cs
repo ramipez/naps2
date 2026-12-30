@@ -6,6 +6,9 @@ namespace NAPS2.ImportExport.Documents;
 public record DocumentData
 {
     private const string UNKNOWN_TOWN = "SIN PUEBLO";
+    private const string UNKNOWN_HEALTH_INSURER = "SIN OBRA SOCIAL";
+    private const string UNKNOWN_INVOICE_NUMBER = "SIN NUMERO";
+    private const string UNKNOWN_INVOICE_DATE = "SIN EMISION";
     private const int MAX_PART_LENGTH = 100;
 
     public string? Town { get; init; }
@@ -35,6 +38,12 @@ public record DocumentData
     /// The DNI of the main person in the document.
     /// </summary>
     public string? PersonDni { get; init; }
+
+    /// <summary>
+    /// The number of the invoice including the point of sale (e.g. "00003-00001234"), or null if it isn't known or the
+    /// document has several invoices.
+    /// </summary>
+    public string? InvoiceNumber { get; init; }
 
     /// <summary>
     /// The issue date of the invoice, or null if the document isn't an invoice.
@@ -84,6 +93,26 @@ public record DocumentData
     {
         var dates = new[] { InvoiceDate, ReceptionDate }.Where(x => x != null).DefaultIfEmpty(currentDate);
         return $"{name}-{string.Join(" ", dates.Select(x => $"{x:yyyy-MM-dd}"))}";
+    }
+
+    /// <summary>
+    /// Gets the values of the placeholders that can be used in paths. Only the reception date can be empty: the others have
+    /// a text that shows what's missing, so the files can be found and their dates can't be confused.
+    /// </summary>
+    internal Dictionary<string, string> GetPlaceholderValues(string name)
+    {
+        return new Dictionary<string, string>
+        {
+            { NameManager.DOCUMENT, name },
+            { NameManager.DOCUMENT_TOWN, GetPart(Town, UNKNOWN_TOWN) },
+            { NameManager.DOCUMENT_HEALTH_INSURER, GetPart(HealthInsurer, UNKNOWN_HEALTH_INSURER) },
+            { NameManager.DOCUMENT_INVOICE_NUMBER, InvoiceNumber ?? UNKNOWN_INVOICE_NUMBER },
+            { NameManager.DOCUMENT_INVOICE_DATE, InvoiceDate?.ToString("yyyy-MM-dd") ?? UNKNOWN_INVOICE_DATE },
+            { NameManager.DOCUMENT_RECEPTION_DATE, ReceptionDate?.ToString("yyyy-MM-dd") ?? "" }
+        };
+
+        static string GetPart(string? value, string defaultValue) =>
+            CleanPart(value) is var part && part != "" ? part : defaultValue;
     }
 
     internal string GetFileNameWithoutDate()

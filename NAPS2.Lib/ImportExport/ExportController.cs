@@ -42,7 +42,8 @@ public class ExportController : IExportController
 
         string savePath;
         var defaultFileName = _config.Get(c => c.PdfSettings.DefaultFileName);
-        if (_config.Get(c => c.PdfSettings.SkipSavePrompt) && Path.IsPathRooted(defaultFileName))
+        if ((_config.Get(c => c.PdfSettings.SkipSavePrompt) || NameManager.HasDocumentFolder(defaultFileName)) &&
+            Path.IsPathRooted(defaultFileName))
         {
             savePath = defaultFileName!;
         }
@@ -101,7 +102,8 @@ public class ExportController : IExportController
         string savePath;
         var pdfDefaultFileName = _config.Get(c => c.PdfSettings.DefaultFileName);
         var imageDefaultFileName = _config.Get(c => c.ImageSettings.DefaultFileName);
-        if (_config.Get(c => c.PdfSettings.SkipSavePrompt) && Path.IsPathRooted(pdfDefaultFileName))
+        if ((_config.Get(c => c.PdfSettings.SkipSavePrompt) || NameManager.HasDocumentFolder(pdfDefaultFileName)) &&
+            Path.IsPathRooted(pdfDefaultFileName))
         {
             savePath = pdfDefaultFileName!;
         }
