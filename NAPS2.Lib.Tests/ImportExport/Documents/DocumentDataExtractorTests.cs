@@ -215,10 +215,13 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("0 4 NOV. 2026", "2026-11-04")]
     [InlineData("RECIBIDO 12/06/26", "2026-06-12")]
     // OCR errors
-    [InlineData("23 JUN. 2076", null)]
+    [InlineData("23 JUN. 7076", "2026-06-23")]
+    [InlineData("27 JUN 202", "2026-06-27")]
+    [InlineData("2 1 JUN. 2026", "2026-06-21")]
+    [InlineData("N1 JUN. 2026", null)]
+    [InlineData("23 JUN. 2046", null)]
     [InlineData("7 JUN- 703", null)]
-    [InlineData("27 JUN 202", null)]
-    [InlineData("23 JUN 204", null)]
+    [InlineData("23 JUN 205", null)]
     [InlineData("5 MAR 2026", null)]
     // Not a stamp, or it isn't clear which date it is
     [InlineData("Fecha de Vto. de CAE: 12/06/2026", null)]
@@ -227,8 +230,23 @@ public class DocumentDataExtractorTests : ContextualTests
     {
         var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
         Assert.Equal(expected, extractor.ExtractStampDate(text, new DateTime(2026, 5, 30))?.ToString("yyyy-MM-dd"));
-        // Dates that are too long after the invoice are also errors
-        Assert.Null(extractor.ExtractStampDate(text, new DateTime(2024, 5, 30)));
+    }
+
+    [Theory]
+    // Too long after the invoice
+    [InlineData("23 JUN. 2026", "2024-05-30", null)]
+    // Before the invoice
+    [InlineData("23 ABR. 2026", "2026-05-30", null)]
+    // Errors in the year or the month
+    [InlineData("5 MAV 7023", "2023-03-01", "2023-05-05")]
+    [InlineData("3 AO 7073", "2023-07-01", "2023-08-03")]
+    [InlineData("7 FEB- 703", "2022-12-20", "2023-02-07")]
+    [InlineData("8 ENE 202", "2022-12-20", "2023-01-08")]
+    [InlineData("8 ENE 2025", "2022-12-20", null)]
+    public void StampDateWithInvoice(string text, string invoiceDate, string expected)
+    {
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
+        Assert.Equal(expected, extractor.ExtractStampDate(text, DateTime.Parse(invoiceDate))?.ToString("yyyy-MM-dd"));
     }
 
     [Theory]

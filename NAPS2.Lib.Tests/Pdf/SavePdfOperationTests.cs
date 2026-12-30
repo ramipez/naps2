@@ -1,3 +1,4 @@
+using System.Threading;
 ﻿using NAPS2.ImportExport;
 using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Email;
@@ -569,7 +570,9 @@ public class SavePdfOperationTests : ContextualTests
         using var savedImage = Assert.Single(saved).Render();
         Assert.True(savedImage.Height > savedImage.Width);
         Assert.Equal(0, NAPS2.Scan.BarcodeDetector.DetectQrCodes(savedImage)[0].Rotation);
-        await ScanningContext.OcrEngine!.ReceivedWithAnyArgs(1).ProcessImage(default!, default!, default!, default);
+        // The page is only read once, not including the areas that could be stamps
+        await ScanningContext.OcrEngine!.Received(1).ProcessImage(Arg.Any<NAPS2.Scan.ScanningContext>(), Arg.Any<string>(),
+            Arg.Is<OcrParams>(x => !x.SparseText), Arg.Any<CancellationToken>());
     }
 
     [Fact]

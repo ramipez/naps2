@@ -8,10 +8,12 @@ namespace NAPS2.Lib.Tests.ImportExport.Documents;
 public class StampFinderTests : ContextualTests
 {
     [Theory]
-    [InlineData(0)]
-    [InlineData(-36)]
-    [InlineData(20)]
-    public void FindsAndStraightensStamp(int degrees)
+    [InlineData(0, false)]
+    [InlineData(-36, false)]
+    [InlineData(20, false)]
+    [InlineData(0, true)]
+    [InlineData(20, true)]
+    public void FindsAndStraightensStamp(int degrees, bool isOnRule)
     {
         const int width = 1240, height = 1754, centerX = 900, centerY = 1000;
         double cos = Math.Cos(degrees * Math.PI / 180), sin = Math.Sin(degrees * Math.PI / 180);
@@ -27,6 +29,8 @@ public class StampFinderTests : ContextualTests
             bool isOther = y is > 100 and < 105 && x is > 50 and < 1200 ||
                            x is > 50 and < 1200 && y is > 1300 and < 1305 or > 1600 and < 1605 && x is > 50 and < 1200 ||
                            x is > 200 and < 220 && y is > 700 and < 720;
+            // A line that crosses the stamp
+            isOther |= isOnRule && y is >= 1000 and < 1003 && x is > 50 and < 1200;
             pixels[i] = (byte) (isStamp ? 170 : isOther ? 0 : 250);
         }
         using var image = ImageContext.Create(width, height, ImagePixelFormat.Gray8);

@@ -10,9 +10,14 @@ internal class StampFinder
 {
     private const double PAGE_WIDTH_INCHES = 8.27;
     private const int CELLS_PER_INCH = 25;
-    private const int MAX_GAP = 2;
     // Stamps can have very light ink, but with a lower contrast there can also be noise that connects them to other things
     private static readonly int[] MinContrasts = [40, 25];
+    // The parts of a stamp can be separated, but with a smaller gap it isn't joined to the text next to it
+    private static readonly int[] MaxGaps = [2, 1];
+    // Longer lines are part of the page (e.g. the frame of a table), and are ignored so stamps on them can be found
+    private const double MIN_RULE_LENGTH = 4.5;
+    private const double MAX_RULE_SLOPE = 0.035;
+    private const int MAX_RULE_CELLS = 3;
     private const double MIN_WIDTH = 1, MAX_WIDTH = 4, MIN_HEIGHT = 0.6, MAX_HEIGHT = 2.8;
     private const double MARGIN = 0.07;
     private const int MAX_STAMPS = 6;
@@ -46,9 +51,9 @@ internal class StampFinder
     public IEnumerable<Area> FindStamps()
     {
         var found = new List<Area>();
-        foreach (var contrast in MinContrasts)
+        foreach (var (maxGap, contrast) in MaxGaps.SelectMany(gap => MinContrasts.Select(contrast => (gap, contrast))))
         {
-            foreach (var area in FindStamps(_paperColor - contrast).Where(x => !found.Any(x.IsSimilarTo)).ToList())
+            foreach (var area in FindStamps(_paperColor - contrast, maxGap).Where(x => !found.Any(x.IsSimilarTo)).ToList())
             {
                 found.Add(area);
                 yield return area;
@@ -56,9 +61,12 @@ internal class StampFinder
         }
     }
 
-    private List<Area> FindStamps(int darkThreshold) => FindGroups(darkThreshold).Select(GetArea)
+    private List<Area> FindStamps(int darkThreshold, int maxGap) => FindGroups(darkThreshold, maxGap).Select(GetArea)
         .Where(x => x.Width is >= MIN_WIDTH and <= MAX_WIDTH && x.Height is >= MIN_HEIGHT and <= MAX_HEIGHT)
         .OrderByDescending(x => x.Width * x.Height).Take(MAX_STAMPS).ToList();
+
+    public Area WholePage => new(0, _width / _pixelsPerInch / 2, _height / _pixelsPerInch / 2,
+        _width / _pixelsPerInch, _height / _pixelsPerInch);
 
     /// <summary>
     /// Gets an image that only has the stamp, straightened and with the given resolution.
@@ -99,7 +107,7 @@ internal class StampFinder
     /// <summary>
     /// Groups the dark parts of the page that are close together. The positions are in inches.
     /// </summary>
-    private IEnumerable<List<(double X, double Y)>> FindGroups(int darkThreshold)
+    private IEnumerable<List<(double X, double Y)>> FindGroups(int darkThreshold, int maxGap)
     {
         double cellSize = Math.Max(1, _pixelsPerInch / CELLS_PER_INCH);
         int columns = (int) (_width / cellSize), rows = (int) (_height / cellSize);
@@ -114,6 +122,15 @@ internal class StampFinder
         }
         // This ignores the noise from the scanner
         double minDarkPixels = Math.Max(1, cellSize * cellSize / 20);
+        var isDark = new bool[columns, rows];
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++)
+            {
+                isDark[x, y] = darkPixels[x, y] >= minDarkPixels;
+            }
+        }
+        RemoveRules(isDark, (int) (MIN_RULE_LENGTH * _pixelsPerInch / cellSize));
         var pending = new Stack<(int X, int Y)>();
         for (int startY = 0; startY < rows; startY++)
         {
@@ -125,9 +142,9 @@ internal class StampFinder
                 {
                     var (x, y) = pending.Pop();
                     group.Add(((x + 0.5) * cellSize / _pixelsPerInch, (y + 0.5) * cellSize / _pixelsPerInch));
-                    for (int y2 = Math.Max(0, y - MAX_GAP); y2 <= Math.Min(rows - 1, y + MAX_GAP); y2++)
+                    for (int y2 = Math.Max(0, y - maxGap); y2 <= Math.Min(rows - 1, y + maxGap); y2++)
                     {
-                        for (int x2 = Math.Max(0, x - MAX_GAP); x2 <= Math.Min(columns - 1, x + MAX_GAP); x2++)
+                        for (int x2 = Math.Max(0, x - maxGap); x2 <= Math.Min(columns - 1, x + maxGap); x2++)
                         {
                             Visit(x2, y2);
                         }
@@ -139,10 +156,54 @@ internal class StampFinder
 
         bool Visit(int x, int y)
         {
-            if (darkPixels[x, y] < minDarkPixels) return false;
-            darkPixels[x, y] = 0;
+            if (!isDark[x, y]) return false;
+            isDark[x, y] = false;
             pending.Push((x, y));
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Removes long horizontal lines, which can be slightly tilted. The parts where something crosses them are kept.
+    /// </summary>
+    private static void RemoveRules(bool[,] isDark, int minLength)
+    {
+        int columns = isDark.GetLength(0), rows = isDark.GetLength(1);
+        int maxShift = (int) (columns * MAX_RULE_SLOPE);
+        var toRemove = new List<(int X, int Y)>();
+        for (int shift = -maxShift; shift <= maxShift; shift++)
+        {
+            for (int startY = -maxShift; startY < rows + maxShift; startY++)
+            {
+                int length = 0;
+                for (int x = 0; x <= columns; x++)
+                {
+                    if (x < columns && (IsDark(x, GetY(x)) || IsDark(x, GetY(x) + 1)))
+                    {
+                        length++;
+                        continue;
+                    }
+                    if (length >= minLength)
+                    {
+                        for (int x2 = x - length; x2 < x; x2++) AddThinPart(x2, GetY(x2));
+                    }
+                    length = 0;
+                }
+
+                int GetY(int x) => startY + (int) Math.Floor(shift * x / (double) columns);
+            }
+        }
+        foreach (var (x, y) in toRemove) isDark[x, y] = false;
+
+        bool IsDark(int x, int y) => y >= 0 && y < rows && isDark[x, y];
+
+        void AddThinPart(int x, int y)
+        {
+            int top = IsDark(x, y) ? y : y + 1, bottom = top;
+            while (IsDark(x, top - 1)) top--;
+            while (IsDark(x, bottom + 1)) bottom++;
+            if (bottom - top >= MAX_RULE_CELLS) return;
+            for (int y2 = top; y2 <= bottom; y2++) toRemove.Add((x, y2));
         }
     }
 

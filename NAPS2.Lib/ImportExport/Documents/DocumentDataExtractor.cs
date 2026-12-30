@@ -41,6 +41,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         @"(?<!\d)(\d ?\d|\d)[ \-/.,]*(?:DE\s+)?(ENE|FEB|MAR|ABR|MAY|JUN|JUL|AG[O0]|SEP|SET|[O0]CT|N[O0]V|DIC)[A-Z]*[ \-/.,]*(?:DEL?\s+)?" +
         @"(\d{4}|\d{2})(?!\d)");
 
+    private static readonly Regex StampDateWithErrorsPattern = new(
+        // A single digit must be at the start, as otherwise it can be the second one of a day that wasn't read correctly
+        @"(?<!\d)(\d ?\d|(?<=^|\n)\d)[ \-/.,]*(ENE|FEB|MAR|ABR|MA[YV]|JUN|JUL|AG?[O0]|SEP|SET|[O0]CT|N[O0]V|DIC)[A-Z]*[ \-/.,]*" +
+        @"([\dO]{2,4})(?![\dO])");
+
     private static readonly Regex DateLabel = new(@"(?<!\w)FECHA[ \t]*:[ \t]*(?=\d)");
 
     private static readonly Regex InvoiceTitle = new(
@@ -555,12 +560,52 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     public DateTime? ExtractStampDate(string text, DateTime invoiceDate)
     {
         var folded = TextFolding.Fold(text);
-        var dates = FindStampDates(folded).Select(x => x.Date)
+        var dates = StampDateWithErrorsPattern.Matches(folded)
+            .Select(x => ParseStampDateWithErrors(x, invoiceDate))
             .Concat(ReceptionLabel.IsMatch(folded)
                 ? NumericDatePattern.Matches(folded).Select(ParseNumericDate)
                 : [])
             .Distinct().ToList();
         return dates.Count == 1 && IsPossibleReceptionDate(dates[0], invoiceDate) ? dates[0] : null;
+    }
+
+    /// <summary>
+    /// Whether the text has the date in any of the numeric or stamp formats.
+    /// </summary>
+    public bool HasDate(string text, DateTime date)
+    {
+        var folded = TextFolding.Fold(text);
+        return FindStampDates(folded).Any(x => x.Date == date) ||
+               NumericDatePattern.Matches(folded).Any(x => ParseNumericDate(x) == date);
+    }
+
+    /// <summary>
+    /// Parses a date where the year can have OCR errors (e.g. "7073" or "203" instead of "2023"). This is only possible as
+    /// the stamp is from the year of the invoice or the next one, and the year must only be similar to one of them.
+    /// </summary>
+    private DateTime? ParseStampDateWithErrors(Match match, DateTime invoiceDate)
+    {
+        var month = GetStampMonth(match.Groups[2].Value);
+        int day = int.Parse(match.Groups[1].Value.Replace(" ", ""));
+        var year = match.Groups[3].Value;
+        var dates = new[] { invoiceDate.Year, invoiceDate.Year + 1 }
+            .Where(x => IsSimilarYear(year, x.ToString()))
+            .Select(x => ParseDate(day, month, x))
+            .Where(x => IsPossibleReceptionDate(x, invoiceDate)).ToList();
+        return dates.Count == 1 ? dates[0] : null;
+    }
+
+    private static bool IsSimilarYear(string text, string year)
+    {
+        if (text.Length == 2) return text == year.Substring(2);
+        if (text.Length == 3)
+        {
+            return Enumerable.Range(0, year.Length).Any(i => IsSimilar(text, year.Remove(i, 1)));
+        }
+        return IsSimilar(text, year);
+
+        static bool IsSimilar(string text, string year) => text.Length == year.Length && text.Zip(year, (a, b) =>
+            a == b || (a, b) is ('7', '2') or ('7', '1') or ('8', '3') or ('O', '0')).All(x => x);
     }
 
     /// <summary>
@@ -589,13 +634,20 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static IEnumerable<(int Index, DateTime? Date)> FindStampDates(string text,
         bool allowSentences = true) =>
         StampDatePattern.Matches(text).Where(x => allowSentences || !x.Value.Contains(" DE")).Select(x =>
+            (x.Index, ParseDate(int.Parse(x.Groups[1].Value.Replace(" ", "")), GetStampMonth(x.Groups[2].Value),
+                int.Parse(x.Groups[3].Value))));
+
+    private static int GetStampMonth(string text)
+    {
+        var month = text.Replace('0', 'O') switch
         {
-            var month = x.Groups[2].Value.Replace('0', 'O');
-            return (x.Index, ParseDate(
-                int.Parse(x.Groups[1].Value.Replace(" ", "")),
-                month == "SET" ? 9 : Array.FindIndex(Months, m => m.StartsWith(month)) + 1,
-                int.Parse(x.Groups[3].Value)));
-        });
+            "SET" => "SEP",
+            "AO" => "AGO",
+            "MAV" => "MAY",
+            var x => x
+        };
+        return Array.FindIndex(Months, x => x.StartsWith(month)) + 1;
+    }
 
     private static List<DateTime> FindDates(string folded)
     {

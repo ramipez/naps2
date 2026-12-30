@@ -1,3 +1,4 @@
+using System.Text;
 using System.Threading;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
@@ -11,7 +12,8 @@ namespace NAPS2.ImportExport.Documents;
 internal class DocumentRecognizer(ScanningContext scanningContext, Func<DocumentKeywords> getKeywords)
 {
     // Reading the stamp at different sizes is a simple way to detect OCR errors
-    private static readonly int[] StampResolutions = [300, 375, 250, 450];
+    private static readonly int[] StampResolutions = [300, 375, 250, 450, 200];
+    private const int MIN_EQUAL_READINGS = 3;
 
     private readonly SemaphoreSlim _stampOcrSemaphore = new(Math.Max(1, Environment.ProcessorCount / 2));
 
@@ -67,13 +69,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                     var newData = extractor.Extract(newText, invoice);
                     if (CountFields(newData) > CountFields(data)) (text, rotation, data) = (newText, newRotation, newData);
                 }
-                if (data is { InvoiceDate: { } invoiceDate, ReceptionDate: null })
+                if (data.InvoiceDate is { } invoiceDate && CanUseOcr(ocrParams))
                 {
                     data = data with
                     {
-                        ReceptionDate =
-                            await ReadStampDate(image, rotation, invoiceDate, extractor, ocrParams, cancelToken) ??
-                            extractor.ExtractUnlabelledStampDate(text, invoiceDate)
+                        ReceptionDate = await ReadReceptionDate(image, rotation, invoiceDate,
+                            data.ReceptionDate ?? extractor.ExtractUnlabelledStampDate(text, invoiceDate),
+                            extractor, ocrParams, cancelToken)
                     };
                 }
                 var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice, data);
@@ -211,13 +213,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     }
 
     /// <summary>
-    /// Gets the date of the stamp in an invoice, or null if there isn't one or it can't be read reliably.
+    /// Gets the date of the stamp in an invoice, or null if there isn't one or it can't be read reliably. If a date was
+    /// found in the text, it's only used if it can be read again.
     /// </summary>
-    private async Task<DateTime?> ReadStampDate(ProcessedImage image, int rotation, DateTime invoiceDate,
-        DocumentDataExtractor extractor, OcrParams ocrParams, CancellationToken cancelToken)
+    private async Task<DateTime?> ReadReceptionDate(ProcessedImage image, int rotation, DateTime invoiceDate,
+        DateTime? dateInText, DocumentDataExtractor extractor, OcrParams ocrParams, CancellationToken cancelToken)
     {
-        var engine = scanningContext.OcrEngine;
-        if (engine == null || string.IsNullOrEmpty(ocrParams.LanguageCode)) return null;
+        var engine = scanningContext.OcrEngine!;
         ocrParams = ocrParams with { SparseText = true, Mode = ocrParams.Mode & ~OcrMode.WithPreProcess };
         StampFinder? finder = null;
         await _stampOcrSemaphore.WaitAsync();
@@ -234,7 +236,9 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 var date = await ReadDate(area) ?? await ReadDate(area.Turn().Turn());
                 if (date != null) return date;
             }
-            return null;
+            if (dateInText == null) return null;
+            using var pageImage = finder.GetImage(finder.WholePage, StampResolutions[0]);
+            return extractor.HasDate(await ReadStampText(pageImage), dateInText.Value) ? dateInText : null;
         }
         finally
         {
@@ -243,16 +247,18 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
 
         async Task<DateTime?> ReadDate(StampFinder.Area area)
         {
-            // The date must be read twice, without reading a different one
+            // The date must be read several times, without reading a different one
             DateTime? date = null;
+            int readings = 0;
             for (int i = 0; i < StampResolutions.Length; i++)
             {
                 using var stampImage = finder!.GetImage(area, StampResolutions[i]);
                 var newDate = extractor.ExtractStampDate(await ReadStampText(stampImage), invoiceDate);
                 if (newDate != null)
                 {
-                    if (date != null) return date == newDate ? date : null;
+                    if (date != null && date != newDate) return null;
                     date = newDate;
+                    if (++readings == MIN_EQUAL_READINGS) return date;
                 }
                 else if (date == null && i > 0)
                 {
@@ -269,7 +275,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             {
                 stampImage.Save(tempPath, ImageFileFormat.Png);
                 var result = await engine.ProcessImage(scanningContext, tempPath, ocrParams, cancelToken);
-                return result == null ? "" : string.Join("\n", result.Lines.Select(x => x.Text));
+                return result == null ? "" : JoinSparseLines(result.Lines);
             }
             finally
             {
@@ -277,6 +283,32 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             }
         }
     }
+
+    /// <summary>
+    /// Gets the text of the lines, joining the ones that are next to each other as they can be parts of the same date.
+    /// </summary>
+    private static string JoinSparseLines(IEnumerable<OcrResultElement> lines)
+    {
+        var text = new StringBuilder();
+        OcrResultElement? previous = null;
+        foreach (var line in lines)
+        {
+            if (previous != null)
+            {
+                var (a, b) = (previous.Bounds, line.Bounds);
+                int overlap = Math.Min(a.y + a.h, b.y + b.h) - Math.Max(a.y, b.y);
+                int distance = b.x - (a.x + a.w);
+                bool isSameLine = overlap > Math.Min(a.h, b.h) / 2 && Math.Abs(distance) < Math.Max(a.h, b.h);
+                text.Append(isSameLine ? ' ' : '\n');
+            }
+            text.Append(line.Text);
+            previous = line;
+        }
+        return text.ToString();
+    }
+
+    private bool CanUseOcr(OcrParams ocrParams) =>
+        scanningContext.OcrEngine != null && !string.IsNullOrEmpty(ocrParams.LanguageCode);
 
     private async Task<PageText> ReadRotatedText(ProcessedImage image, int rotation, OcrParams ocrParams,
         CancellationToken cancelToken)
