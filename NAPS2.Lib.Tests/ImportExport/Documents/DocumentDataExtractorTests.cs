@@ -242,6 +242,8 @@ public class DocumentDataExtractorTests : ContextualTests
     [InlineData("3 AO 7073", "2023-07-01", "2023-08-03")]
     [InlineData("7 FEB- 703", "2022-12-20", "2023-02-07")]
     [InlineData("8 ENE 202", "2022-12-20", "2023-01-08")]
+    [InlineData("8 FNE 7023", "2022-12-20", "2023-01-08")]
+    [InlineData("7 FFB 7023", "2022-12-20", "2023-02-07")]
     [InlineData("8 ENE 2025", "2022-12-20", null)]
     public void StampDateWithInvoice(string text, string invoiceDate, string expected)
     {

@@ -43,8 +43,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
 
     private static readonly Regex StampDateWithErrorsPattern = new(
         // A single digit must be at the start, as otherwise it can be the second one of a day that wasn't read correctly
-        @"(?<!\d)(\d ?\d|(?<=^|\n)\d)[ \-/.,]*(ENE|FEB|MAR|ABR|MA[YV]|JUN|JUL|AG?[O0]|SEP|SET|[O0]CT|N[O0]V|DIC)[A-Z]*[ \-/.,]*" +
+        @"(?<!\d)(\d ?\d|(?<=^|\n)\d)[ \-/.,]*([EF]N[EF]|F[EF][B8]|MAR|ABR|MA[YV]|JUN|JUL|AG?[O0]|SEP|SET|[O0]CT|N[O0]V|DIC)[A-Z]*[ \-/.,]*" +
         @"([\dO]{2,4})(?![\dO])");
+
+    private static readonly Regex CommonWords = new(
+        @"(?<!\w)(DE|DEL|LA|LAS|LOS|POR|FECHA|TOTAL|SUBTOTAL|IMPORTE|CUIT|IVA|COMPROBANTE|OBRA|SOCIAL|ENTRADA|RECIBIDO|RECEPCION)(?!\w)");
 
     private static readonly Regex DateLabel = new(@"(?<!\w)FECHA[ \t]*:[ \t]*(?=\d)");
 
@@ -570,6 +573,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     }
 
     /// <summary>
+    /// Whether the text has several words that are common in invoices and stamps, so it isn't upside down.
+    /// </summary>
+    public static bool HasCommonWords(string text) => CommonWords.Matches(TextFolding.Fold(text)).Count >= 3;
+
+    /// <summary>
     /// Whether the text has the date in any of the numeric or stamp formats.
     /// </summary>
     public bool HasDate(string text, DateTime date)
@@ -641,6 +649,8 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     {
         var month = text.Replace('0', 'O') switch
         {
+            "FNE" or "ENF" or "FNF" => "ENE",
+            "FFB" or "FE8" or "FF8" => "FEB",
             "SET" => "SEP",
             "AO" => "AGO",
             "MAV" => "MAY",

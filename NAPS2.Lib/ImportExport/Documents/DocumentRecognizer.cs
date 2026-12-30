@@ -15,7 +15,9 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     private static readonly int[] StampResolutions = [300, 375, 250, 450, 200];
     private const int MIN_EQUAL_READINGS = 3;
 
-    private readonly SemaphoreSlim _stampOcrSemaphore = new(Math.Max(1, Environment.ProcessorCount / 2));
+    // Limits the pages that are kept in memory and the OCR processes that run at the same time
+    private readonly SemaphoreSlim _stampPageSemaphore = new(Math.Max(1, Environment.ProcessorCount / 2));
+    private readonly SemaphoreSlim _stampOcrSemaphore = new(Environment.ProcessorCount);
 
     public DocumentRecognizer(ScanningContext scanningContext)
         : this(scanningContext, () => DocumentKeywords.Load(Paths.AppData))
@@ -222,55 +224,73 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         var engine = scanningContext.OcrEngine!;
         ocrParams = ocrParams with { SparseText = true, Mode = ocrParams.Mode & ~OcrMode.WithPreProcess };
         StampFinder? finder = null;
-        await _stampOcrSemaphore.WaitAsync();
+        await _stampPageSemaphore.WaitAsync();
         try
         {
             if (cancelToken.IsCancellationRequested) return null;
             using var rotatedImage = Rotate(image, rotation);
             using var rendered = rotatedImage.Render();
             finder = new StampFinder(rendered);
-            foreach (var stamp in finder.FindStamps())
+            // This is faster than looking for stamps. But if the day has a single digit, there could be a missing one.
+            bool confirmFirst = dateInText is { Day: >= 10 };
+            if (confirmFirst && await IsDateInPage()) return dateInText;
+            // Reading several stamps at the same time is a lot faster, but the first ones have priority
+            foreach (var stamps in finder.FindStamps().Chunk(Math.Max(1, Environment.ProcessorCount)))
             {
-                // Stamps are normally wider than tall, but they can be upside down
-                var area = stamp.Width >= stamp.Height ? stamp : stamp.Turn();
-                var date = await ReadDate(area) ?? await ReadDate(area.Turn().Turn());
-                if (date != null) return date;
+                var dates = await Task.WhenAll(stamps.Select(x => Task.Run(() => ReadStampDate(x))));
+                if (dates.FirstOrDefault(x => x != null) is { } date) return date;
             }
-            if (dateInText == null) return null;
-            using var pageImage = finder.GetImage(finder.WholePage, StampResolutions[0]);
-            return extractor.HasDate(await ReadStampText(pageImage), dateInText.Value) ? dateInText : null;
+            return dateInText != null && !confirmFirst && await IsDateInPage() ? dateInText : null;
         }
         finally
         {
-            _stampOcrSemaphore.Release();
+            _stampPageSemaphore.Release();
         }
 
-        async Task<DateTime?> ReadDate(StampFinder.Area area)
+        async Task<bool> IsDateInPage()
+        {
+            using var pageImage = finder!.GetImage(finder.WholePage, StampResolutions[0]);
+            return extractor.HasDate(await ReadStampText(pageImage), dateInText!.Value);
+        }
+
+        async Task<DateTime?> ReadStampDate(StampFinder.Area stamp)
+        {
+            // Stamps are normally wider than tall, but they can be upside down
+            var area = stamp.Width >= stamp.Height ? stamp : stamp.Turn();
+            var (date, isUpright) = await ReadDate(area);
+            return date != null || isUpright ? date : (await ReadDate(area.Turn().Turn())).Date;
+        }
+
+        async Task<(DateTime? Date, bool IsUpright)> ReadDate(StampFinder.Area area)
         {
             // The date must be read several times, without reading a different one
             DateTime? date = null;
             int readings = 0;
+            bool isUpright = false;
             for (int i = 0; i < StampResolutions.Length; i++)
             {
                 using var stampImage = finder!.GetImage(area, StampResolutions[i]);
-                var newDate = extractor.ExtractStampDate(await ReadStampText(stampImage), invoiceDate);
+                var stampText = await ReadStampText(stampImage);
+                isUpright |= DocumentDataExtractor.HasCommonWords(stampText);
+                var newDate = extractor.ExtractStampDate(stampText, invoiceDate);
                 if (newDate != null)
                 {
-                    if (date != null && date != newDate) return null;
+                    if (date != null && date != newDate) break;
                     date = newDate;
-                    if (++readings == MIN_EQUAL_READINGS) return date;
+                    if (++readings == MIN_EQUAL_READINGS) return (date, true);
                 }
                 else if (date == null && i > 0)
                 {
-                    return null;
+                    break;
                 }
             }
-            return null;
+            return (null, isUpright);
         }
 
         async Task<string> ReadStampText(IMemoryImage stampImage)
         {
             var tempPath = Path.Combine(scanningContext.TempFolderPath, Path.GetRandomFileName() + ".png");
+            await _stampOcrSemaphore.WaitAsync();
             try
             {
                 stampImage.Save(tempPath, ImageFileFormat.Png);
@@ -279,6 +299,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             }
             finally
             {
+                _stampOcrSemaphore.Release();
                 File.Delete(tempPath);
             }
         }
