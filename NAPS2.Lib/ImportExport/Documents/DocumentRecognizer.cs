@@ -11,7 +11,7 @@ namespace NAPS2.ImportExport.Documents;
 internal class DocumentRecognizer(ScanningContext scanningContext, Func<DocumentKeywords> getKeywords)
 {
     // Reading the stamp at different sizes is a simple way to detect OCR errors
-    private static readonly int[] StampResolutions = [300, 450];
+    private static readonly int[] StampResolutions = [300, 375, 250, 450];
 
     private readonly SemaphoreSlim _stampOcrSemaphore = new(Math.Max(1, Environment.ProcessorCount / 2));
 
@@ -227,15 +227,14 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             using var rotatedImage = Rotate(image, rotation);
             using var rendered = rotatedImage.Render();
             finder = new StampFinder(rendered);
-            var dates = new List<DateTime>();
             foreach (var stamp in finder.FindStamps())
             {
                 // Stamps are normally wider than tall, but they can be upside down
                 var area = stamp.Width >= stamp.Height ? stamp : stamp.Turn();
                 var date = await ReadDate(area) ?? await ReadDate(area.Turn().Turn());
-                if (date != null) dates.Add(date.Value);
+                if (date != null) return date;
             }
-            return dates.Distinct().Count() == 1 ? dates[0] : null;
+            return null;
         }
         finally
         {
@@ -244,15 +243,23 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
 
         async Task<DateTime?> ReadDate(StampFinder.Area area)
         {
+            // The date must be read twice, without reading a different one
             DateTime? date = null;
-            foreach (var resolution in StampResolutions)
+            for (int i = 0; i < StampResolutions.Length; i++)
             {
-                using var stampImage = finder!.GetImage(area, resolution);
+                using var stampImage = finder!.GetImage(area, StampResolutions[i]);
                 var newDate = extractor.ExtractStampDate(await ReadStampText(stampImage), invoiceDate);
-                if (newDate == null || date != null && date != newDate) return null;
-                date = newDate;
+                if (newDate != null)
+                {
+                    if (date != null) return date == newDate ? date : null;
+                    date = newDate;
+                }
+                else if (date == null && i > 0)
+                {
+                    return null;
+                }
             }
-            return date;
+            return null;
         }
 
         async Task<string> ReadStampText(IMemoryImage stampImage)

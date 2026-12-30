@@ -11,8 +11,8 @@ internal class StampFinder
     private const double PAGE_WIDTH_INCHES = 8.27;
     private const int CELLS_PER_INCH = 25;
     private const int MAX_GAP = 2;
-    // Stamps can have very light ink
-    private const int MIN_CONTRAST = 40;
+    // Stamps can have very light ink, but with a lower contrast there can also be noise that connects them to other things
+    private static readonly int[] MinContrasts = [40, 25];
     private const double MIN_WIDTH = 1, MAX_WIDTH = 4, MIN_HEIGHT = 0.6, MAX_HEIGHT = 2.8;
     private const double MARGIN = 0.07;
     private const int MAX_STAMPS = 6;
@@ -21,7 +21,7 @@ internal class StampFinder
     private readonly int _width;
     private readonly int _height;
     private readonly double _pixelsPerInch;
-    private readonly int _darkThreshold;
+    private readonly int _paperColor;
     private readonly ImageContext _imageContext;
 
     public StampFinder(IMemoryImage image)
@@ -37,13 +37,26 @@ internal class StampFinder
         // The paper isn't always white
         var histogram = new int[256];
         foreach (var value in _gray) histogram[value]++;
-        _darkThreshold = Array.IndexOf(histogram, histogram.Max()) - MIN_CONTRAST;
+        _paperColor = Array.IndexOf(histogram, histogram.Max());
     }
 
     /// <summary>
-    /// Gets the areas that have the size of a stamp, starting with the largest.
+    /// Gets the areas that have the size of a stamp, starting with the ones that are easier to see.
     /// </summary>
-    public List<Area> FindStamps() => FindGroups().Select(GetArea)
+    public IEnumerable<Area> FindStamps()
+    {
+        var found = new List<Area>();
+        foreach (var contrast in MinContrasts)
+        {
+            foreach (var area in FindStamps(_paperColor - contrast).Where(x => !found.Any(x.IsSimilarTo)).ToList())
+            {
+                found.Add(area);
+                yield return area;
+            }
+        }
+    }
+
+    private List<Area> FindStamps(int darkThreshold) => FindGroups(darkThreshold).Select(GetArea)
         .Where(x => x.Width is >= MIN_WIDTH and <= MAX_WIDTH && x.Height is >= MIN_HEIGHT and <= MAX_HEIGHT)
         .OrderByDescending(x => x.Width * x.Height).Take(MAX_STAMPS).ToList();
 
@@ -86,7 +99,7 @@ internal class StampFinder
     /// <summary>
     /// Groups the dark parts of the page that are close together. The positions are in inches.
     /// </summary>
-    private IEnumerable<List<(double X, double Y)>> FindGroups()
+    private IEnumerable<List<(double X, double Y)>> FindGroups(int darkThreshold)
     {
         double cellSize = Math.Max(1, _pixelsPerInch / CELLS_PER_INCH);
         int columns = (int) (_width / cellSize), rows = (int) (_height / cellSize);
@@ -96,7 +109,7 @@ internal class StampFinder
             int row = Math.Min((int) (y / cellSize), rows - 1);
             for (int x = 0; x < _width; x++)
             {
-                if (_gray[y * _width + x] < _darkThreshold) darkPixels[Math.Min((int) (x / cellSize), columns - 1), row]++;
+                if (_gray[y * _width + x] < darkThreshold) darkPixels[Math.Min((int) (x / cellSize), columns - 1), row]++;
             }
         }
         // This ignores the noise from the scanner
@@ -166,5 +179,9 @@ internal class StampFinder
         /// Gets the same area rotated by 90 degrees.
         /// </summary>
         public Area Turn() => new(Angle + Math.PI / 2, CenterV, -CenterU, Height, Width);
+
+        public bool IsSimilarTo(Area other) =>
+            Math.Abs(Width - other.Width) < 0.1 && Math.Abs(Height - other.Height) < 0.1 &&
+            Math.Abs(CenterU - other.CenterU) < 0.1 && Math.Abs(CenterV - other.CenterV) < 0.1;
     }
 }
