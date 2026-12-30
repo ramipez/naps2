@@ -44,6 +44,39 @@ internal class PdfiumPdfReader
         }
     }
 
+    /// <summary>
+    /// Whether all pages only have a single image that fills them, other than hidden text (e.g. from OCR).
+    /// </summary>
+    public bool IsScanned(string path)
+    {
+        lock (PdfiumNativeLibrary.Instance)
+        {
+            using var doc = PdfDocument.Load(path);
+            return IsScanned(doc);
+        }
+    }
+
+    /// <inheritdoc cref="IsScanned(string)"/>
+    public bool IsScanned(byte[] buffer, int length)
+    {
+        lock (PdfiumNativeLibrary.Instance)
+        {
+            using var doc = PdfDocument.Load(buffer, length);
+            return IsScanned(doc);
+        }
+    }
+
+    private static bool IsScanned(PdfDocument doc)
+    {
+        for (int i = 0; i < doc.PageCount; i++)
+        {
+            using var page = doc.GetPage(i);
+            using var image = PdfiumImageExtractor.GetSingleImageObject(page, true);
+            if (image == null) return false;
+        }
+        return true;
+    }
+
     private static IEnumerable<string> DoReadTextByPage(PdfDocument doc)
     {
         var pageCount = doc.PageCount;

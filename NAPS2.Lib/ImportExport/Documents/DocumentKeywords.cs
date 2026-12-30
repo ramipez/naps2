@@ -123,7 +123,7 @@ public class DocumentKeywords
         {
             keyword.HealthInsurerName =
                 HealthInsurers.FirstOrDefault(x => !withoutAcronym.Contains(x) && x.Cuits.Intersect(keyword.Cuits).Any())
-                    ?.HealthInsurerName ?? GetHealthInsurerName(keyword.Aliases[0]);
+                    ?.HealthInsurerName ?? GetHealthInsurerName(keyword.Aliases[0]) with { IsKnown = true };
         }
     }
 
@@ -186,7 +186,8 @@ public class DocumentKeywords
         /// <summary>
         /// The name to use for the keyword if it's a health insurer.
         /// </summary>
-        public HealthInsurerName HealthInsurerName { get; set; } = new(TextFolding.Fold(name));
+        public HealthInsurerName HealthInsurerName { get; set; } =
+            new(TextFolding.Fold(name)) { IsKnown = true };
 
         /// <summary>
         /// The CUITs that identify the keyword, which only have digits.

@@ -12,6 +12,11 @@ namespace NAPS2.ImportExport.Documents;
 /// </param>
 internal record HealthInsurerName(string Name, string? FullName = null, bool IsFromInitials = false)
 {
+    /// <summary>
+    /// Whether the insurer is in the list of the user or in the known ones. Otherwise the name could have OCR errors.
+    /// </summary>
+    public bool IsKnown { get; init; }
+
     private const int MIN_WORDS = 3;
     private const int MAX_ACRONYM_LENGTH = 12;
     // Invoices only have the start of long names. Shorter names could be the start of many others.
@@ -111,7 +116,7 @@ internal record HealthInsurerName(string Name, string? FullName = null, bool IsF
         if (!OrganizationName.IsMatch(fullName)) return new HealthInsurerName(TextFolding.Fold(name));
         if (FindByFullName(fullName, KnownNames) is { } knownName) return knownName;
         if (FindSimilarName(fullName, userNames.Concat(KnownNames).ToList()) is { } similarName) return similarName;
-        var words = fullName.Split(' ').Where(x => !MinorWords.Contains(x)).ToList();
+        var words = fullName.Split(' ').Where(x => !MinorWords.Contains(x) && !x.Any(char.IsDigit)).ToList();
         return words.Count < MIN_WORDS
             ? new HealthInsurerName(fullName)
             : new HealthInsurerName(new string(words.Select(x => x[0]).ToArray()), fullName, true);
@@ -136,12 +141,12 @@ internal record HealthInsurerName(string Name, string? FullName = null, bool IsF
         acronym = TextFolding.Fold(acronym.Contains(' ') ? acronym : acronym.Replace(".", ""));
         var fullNames = names.Where(IsFullName).Select(Normalize).ToList();
         return fullNames.Count == 0
-            ? [new HealthInsurerName(acronym)]
-            : fullNames.Select(x => new HealthInsurerName(acronym, x));
+            ? [new HealthInsurerName(acronym) { IsKnown = true }]
+            : fullNames.Select(x => new HealthInsurerName(acronym, x) { IsKnown = true });
     }
 
     private static readonly HealthInsurerName[] KnownNames =
-        KnownAcronyms.Select(x => new HealthInsurerName(x.Acronym, Normalize(x.FullName))).ToArray();
+        KnownAcronyms.Select(x => new HealthInsurerName(x.Acronym, Normalize(x.FullName)) { IsKnown = true }).ToArray();
 
     private static bool IsFullName(string name) => OrganizationName.IsMatch(Normalize(name));
 

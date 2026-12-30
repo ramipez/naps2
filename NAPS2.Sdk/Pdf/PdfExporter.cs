@@ -598,6 +598,29 @@ public class PdfExporter
         }
     }
 
+    /// <summary>
+    /// Whether the image is a PDF page that was scanned, so any text in it is hidden and comes from a previous OCR.
+    /// </summary>
+    internal static bool IsScannedPdf(ProcessedImage image, ILogger logger)
+    {
+        if (!IsPdfStorage(image.Storage)) return false;
+        try
+        {
+            return image.Storage switch
+            {
+                ImageFileStorage fileStorage => new PdfiumPdfReader().IsScanned(fileStorage.FullPath),
+                ImageMemoryStorage memoryStorage => new PdfiumPdfReader()
+                    .IsScanned(memoryStorage.Stream.GetBuffer(), (int) memoryStorage.Stream.Length),
+                _ => false
+            };
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not read PDF page objects");
+            return false;
+        }
+    }
+
     private static bool IsPdfStorage(IImageStorage storage) => storage switch
     {
         ImageFileStorage fileStorage => Path.GetExtension(fileStorage.FullPath).ToLowerInvariant() == ".pdf",

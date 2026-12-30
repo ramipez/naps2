@@ -221,7 +221,9 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         // The CUITs in the user's lists are exact, so they have priority over the names in the text
         var allCuits = new[] { invoice?.IssuerCuit, invoice?.RecipientId }.WhereNotNull()
             .Concat(cuits.Select(x => x.Replace("-", ""))).ToList();
-        insurer = FindByCuit(keywords.HealthInsurers, allCuits)?.HealthInsurerName ?? insurer;
+        insurer = (FindByCuit(keywords.HealthInsurers, allCuits) ??
+                   (invoice?.RecipientId == null ? FindBySimilarCuit(keywords.HealthInsurers, folded, allCuits) : null))
+            ?.HealthInsurerName ?? insurer;
 
         var invoiceDate = invoice?.Date ?? FindInvoiceDate(folded);
         return new DocumentData
@@ -250,6 +252,20 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static DocumentKeywords.Keyword? FindByCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords,
         IEnumerable<string> cuits) =>
         cuits.Select(cuit => keywords.FirstOrDefault(x => x.Cuits.Contains(cuit))).FirstOrDefault(x => x != null);
+
+    /// <summary>
+    /// Finds the keyword with a CUIT that only has one digit different from an invalid one in the text, which must be an OCR
+    /// error.
+    /// </summary>
+    private static DocumentKeywords.Keyword? FindBySimilarCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords,
+        string folded, IReadOnlyCollection<string> validCuits)
+    {
+        var invalidCuits = CuitPattern.Matches(folded).Select(x => Digits(x.Value))
+            .Where(x => x.Length == 11 && !IsValidCuit(x)).Distinct().ToList();
+        var similar = keywords.Where(keyword => keyword.Cuits.Any(cuit => !validCuits.Contains(cuit) &&
+            invalidCuits.Any(x => x.Zip(cuit, (a, b) => a != b).Count(isDifferent => isDifferent) == 1))).ToList();
+        return similar.Count == 1 ? similar[0] : null;
+    }
 
     /// <summary>
     /// Gets the number of the invoice, or null if there isn't one or there are several and it isn't clear which one it is.

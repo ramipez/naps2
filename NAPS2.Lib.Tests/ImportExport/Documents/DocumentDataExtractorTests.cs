@@ -283,6 +283,24 @@ public class DocumentDataExtractorTests : ContextualTests
     }
 
     [Theory]
+    // The CUIT in the list is 30-71234567-1
+    [InlineData("30-71234567-1", "MISIGLA")]
+    [InlineData("30-71234667-1", "MISIGLA")]
+    [InlineData("30-71234661-1", "OSPE")]
+    [InlineData("33-71234567-1", "MISIGLA")]
+    public void InsurerCuitWithErrors(string cuit, string expected)
+    {
+        Directory.CreateDirectory(FolderPath);
+        File.WriteAllText(Path.Combine(FolderPath, DocumentKeywords.HEALTH_INSURERS_FILE), "MISIGLA; 30-71234567-1");
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
+
+        var data = extractor.Extract($"OBRA SOCIAL DEL PERSONAL DE EJEMPLOS\nCUIT: {cuit}");
+
+        Assert.Equal(expected, data.HealthInsurer);
+        Assert.Equal(expected != "MISIGLA", data.IsInsurerDoubtful);
+    }
+
+    [Theory]
     [InlineData("OSPECON OBRA SOCIAL DEL PERSONAL DE LA", "OSPECON")]
     [InlineData("OBRA SOCIAL DEL PERSONAL DE LA", "OSP")]
     public void IncompleteHealthInsurerNames(string text, string expected)

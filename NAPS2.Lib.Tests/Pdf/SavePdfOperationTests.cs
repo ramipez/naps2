@@ -393,6 +393,34 @@ public class SavePdfOperationTests : ContextualTests
         PdfAsserts.AssertImages(P($"{PERSON_FILE}.pdf"), 10, ImageResources.deskewed);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ocr_DeskewsScannedPdfWithText(bool documentName)
+    {
+        // A PDF with an image at an angle and hidden text from a previous OCR
+        SetUpFakeOcr(ifNoMatch: "previous", delay: 0);
+        await _pdfExporter.Export(P("scanned.pdf"), CreateScannedImages(ImageResources.skewed), ocrParams: TestOcrParams);
+        SetUpFakeOcr(new() { { LoadImage(ImageResources.deskewed), PERSON_TEXT } }, delay: 0, splitWords: true);
+        var images = await new PdfImporter(ScanningContext).Import(P("scanned.pdf")).ToListAsync();
+        var path = documentName ? P($"{PERSON_FILE}.pdf") : P("test.pdf");
+
+        if (documentName)
+        {
+            await SaveDocument(P("$(doc).pdf"), images);
+        }
+        else
+        {
+            var op = CreateOperation();
+            Assert.True(Start(op, path, images, ocrParams: TestOcrParams));
+            Assert.True(await op.Success);
+        }
+
+        PdfAsserts.AssertImages(path, 10, ImageResources.deskewed);
+        PdfAsserts.AssertContainsTextOnce("Municipalidad", path);
+        PdfAsserts.AssertDoesNotContainText("previous", path);
+    }
+
     private const string PERSON_TEXT = "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678";
     private const string PERSON_FILE = "TANDIL-PEREZ-JUAN-12345678-2024-03-07";
 

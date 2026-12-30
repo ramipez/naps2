@@ -71,6 +71,11 @@ public record DocumentData
     public bool HasSubject => IsAboutOnePerson || CleanPart(HealthInsurer) != "";
 
     /// <summary>
+    /// Whether the health insurer isn't a known one, so its name could have OCR errors.
+    /// </summary>
+    internal bool IsInsurerDoubtful => !IsAboutOnePerson && HealthInsurerName is { IsKnown: false };
+
+    /// <summary>
     /// Whether the document is about a health insurer with an acronym that others could have too.
     /// </summary>
     internal bool IsSubjectFromInitials => !IsAboutOnePerson && HealthInsurerName?.IsFromInitials == true;

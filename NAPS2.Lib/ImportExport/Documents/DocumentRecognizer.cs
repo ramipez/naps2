@@ -196,12 +196,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             if (cancelToken.IsCancellationRequested) break;
             using var rendered = image.Render();
             var qrCodes = DetectQrCodes(image, rendered);
-            bool canDeskew = CanUseOcr(ocrParams) && !OcrDeskewer.IsDeskewed(image) && !HasPdfText(image);
-            if (canDeskew && OcrDeskewer.GetTransform(rendered) is { } transform)
+            if (OcrDeskewer.CanDeskew(scanningContext, image, ocrParams) && OcrDeskewer.GetTransform(rendered) is { } transform)
             {
                 var deskewed = image.WithTransform(transform);
                 using var renderedDeskewed = deskewed.Render();
-                tasks.Add(CreatePage(deskewed, qrCodes, renderedDeskewed));
+                // The page will need new OCR, but it could be worse than the previous one
+                var previousText = PdfExporter.ReadPdfText(image, scanningContext.Logger);
+                tasks.Add(CreatePage(deskewed, qrCodes, renderedDeskewed, image, previousText));
             }
             else
             {
@@ -210,7 +211,8 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         }
         return await Task.WhenAll(tasks);
 
-        async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered)
+        async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered,
+            ProcessedImage? imageBeforeDeskew = null, string? previousText = null)
         {
             var (invoice, qrRotation) = qrCodes.Select(x => (Invoice: InvoiceQrCode.Decode(x.Text), x.Rotation))
                 .FirstOrDefault(x => x.Invoice != null);
@@ -219,18 +221,25 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 ? ((await ReadRotatedText(image, 360 - qrRotation, ocrParams, cancelToken)).Text, 360 - qrRotation)
                 : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
             var data = extractor.Extract(text, invoice);
-            if (rotation == 0 && HasPdfText(image) && DocumentDataExtractor.IsIncomplete(data, text))
+            if (rotation == 0 && HasPdfText(image) && (DocumentDataExtractor.IsIncomplete(data, text) ||
+                    data.IsInsurerDoubtful && PdfExporter.IsScannedPdf(image, scanningContext.Logger)))
             {
                 // The text in the PDF can be from a previous OCR that wasn't good
                 var (newText, newRotation) = await ReadRenderedText(image, ocrParams, cancelToken);
                 var newData = extractor.Extract(newText, invoice);
                 if (CountFields(newData) > CountFields(data)) (text, rotation, data) = (newText, newRotation, newData);
             }
+            if (!string.IsNullOrWhiteSpace(previousText))
+            {
+                var previousData = extractor.Extract(previousText!, invoice);
+                if (CountFields(previousData) > CountFields(data)) (text, data) = (previousText!, previousData);
+            }
             if (readStamps && data.InvoiceDate is { } invoiceDate && CanUseOcr(ocrParams))
             {
                 data = data with
                 {
-                    ReceptionDate = await ReadReceptionDate(image, rotation, invoiceDate,
+                    // Stamps have their own angle, so it's better to straighten them directly from the original image
+                    ReceptionDate = await ReadReceptionDate(imageBeforeDeskew ?? image, rotation, invoiceDate,
                         data.ReceptionDate ?? extractor.ExtractUnlabelledStampDate(text, invoiceDate),
                         extractor, ocrParams, cancelToken)
                 };
@@ -304,7 +313,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     }
 
     private static int CountFields(DocumentData data) =>
-        new[] { data.Town != null, data.HasSubject, data.InvoiceDate != null }.Count(x => x);
+        new[] { data.Town != null, data.HasSubject, data.HasSubject && !data.IsInsurerDoubtful, data.InvoiceDate != null }.Count(x => x);
 
     private bool HasPdfText(ProcessedImage image) => OcrDeskewer.HasPdfText(scanningContext, image);
 
