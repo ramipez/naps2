@@ -44,6 +44,12 @@ public class StampFinderTests : ContextualTests
         Assert.True(result[stampImage.Width * 30 + 30] < 200);
         Assert.True(result[stampImage.Width * 30 + stampImage.Width - 30] > 200);
         Assert.True(result[stampImage.Width * (stampImage.Height - 30) + 30] > 200);
+
+        using var turnedImage = finder.GetImage(stamp.Turn().Turn(), 100);
+        new CopyBitwiseImageOp().Perform(turnedImage, result,
+            new PixelInfo(turnedImage.Width, turnedImage.Height, SubPixelType.Gray));
+        Assert.True(result[turnedImage.Width * 30 + 30] > 200);
+        Assert.True(result[turnedImage.Width * (turnedImage.Height - 30) + turnedImage.Width - 30] < 200);
     }
 
     [Fact]

@@ -563,13 +563,32 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         return dates.Count == 1 && IsPossibleReceptionDate(dates[0], invoiceDate) ? dates[0] : null;
     }
 
+    /// <summary>
+    /// Gets the date of a stamp from the text of a whole invoice, when it isn't next to a label. The format is one that's
+    /// only used by stamps, e.g. "17 ABR 2023".
+    /// </summary>
+    public DateTime? ExtractUnlabelledStampDate(string text, DateTime invoiceDate)
+    {
+        var dates = FindStampDates(TextFolding.Fold(text), false).Select(x => x.Date)
+            .Where(x => IsPossibleReceptionDate(x, invoiceDate)).Distinct().ToList();
+        return dates.Count == 1 ? dates[0] : null;
+    }
+
+    /// <summary>
+    /// Whether something that every document should have couldn't be found, so the text could have OCR errors.
+    /// </summary>
+    public static bool IsIncomplete(DocumentData data, string text) =>
+        data.Town == null || !data.HasSubject ||
+        data.InvoiceDate == null && TextFolding.Fold(text).Contains("FACTURA");
+
     // A wrong date is worse than none, so this avoids using dates with OCR errors
     private bool IsPossibleReceptionDate(DateTime? date, DateTime? invoiceDate) =>
         date != null && date <= currentDate.Date &&
         (invoiceDate == null || date >= invoiceDate && date <= invoiceDate.Value.AddYears(1));
 
-    private static IEnumerable<(int Index, DateTime? Date)> FindStampDates(string text) =>
-        StampDatePattern.Matches(text).Select(x =>
+    private static IEnumerable<(int Index, DateTime? Date)> FindStampDates(string text,
+        bool allowSentences = true) =>
+        StampDatePattern.Matches(text).Where(x => allowSentences || !x.Value.Contains(" DE")).Select(x =>
         {
             var month = x.Groups[2].Value.Replace('0', 'O');
             return (x.Index, ParseDate(

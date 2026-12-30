@@ -60,11 +60,20 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                     ? ((await ReadRotatedText(image, 360 - qrRotation, ocrParams, cancelToken)).Text, 360 - qrRotation)
                     : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
                 var data = extractor.Extract(text, invoice);
+                if (rotation == 0 && HasPdfText(image) && DocumentDataExtractor.IsIncomplete(data, text))
+                {
+                    // The text in the PDF can be from a previous OCR that wasn't good
+                    var (newText, newRotation) = await ReadRenderedText(image, ocrParams, cancelToken);
+                    var newData = extractor.Extract(newText, invoice);
+                    if (CountFields(newData) > CountFields(data)) (text, rotation, data) = (newText, newRotation, newData);
+                }
                 if (data is { InvoiceDate: { } invoiceDate, ReceptionDate: null })
                 {
                     data = data with
                     {
-                        ReceptionDate = await ReadStampDate(image, rotation, invoiceDate, extractor, ocrParams, cancelToken)
+                        ReceptionDate =
+                            await ReadStampDate(image, rotation, invoiceDate, extractor, ocrParams, cancelToken) ??
+                            extractor.ExtractUnlabelledStampDate(text, invoiceDate)
                     };
                 }
                 var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice, data);
@@ -163,6 +172,23 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         return document.All(x => x.Data.IsCompatibleWith(page.Data));
     }
 
+    private static int CountFields(DocumentData data) =>
+        new[] { data.Town != null, data.HasSubject, data.InvoiceDate != null }.Count(x => x);
+
+    private bool HasPdfText(ProcessedImage image) =>
+        !string.IsNullOrWhiteSpace(PdfExporter.ReadPdfText(image, scanningContext.Logger));
+
+    /// <summary>
+    /// Gets the text of the page with OCR even if it's a PDF that already has text.
+    /// </summary>
+    private async Task<(string Text, int Rotation)> ReadRenderedText(ProcessedImage image, OcrParams ocrParams,
+        CancellationToken cancelToken)
+    {
+        if (cancelToken.IsCancellationRequested) return ("", 0);
+        using var rendered = image.Render();
+        return await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken, true);
+    }
+
     private static ProcessedImage Rotate(ProcessedImage image, int rotation) =>
         rotation == 0 ? image.Clone() : image.WithTransform(new RotationTransform(rotation));
 
@@ -170,10 +196,10 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     /// Gets the text of the page and the rotation needed to have it upright.
     /// </summary>
     private async Task<(string Text, int Rotation)> ReadTextInAnyOrientation(ProcessedImage image,
-        IMemoryImage rendered, OcrParams ocrParams, CancellationToken cancelToken)
+        IMemoryImage rendered, OcrParams ocrParams, CancellationToken cancelToken, bool ignorePdfText = false)
     {
         // Don't use the rendered image after the first await as it's only valid until then
-        var original = await ReadText(image, rendered, ocrParams, cancelToken);
+        var original = await ReadText(image, rendered, ocrParams, cancelToken, ignorePdfText);
         // Tesseract can read text that's sideways, but if it's upside down the result has no actual words
         int[] rotations = original.IsSideways ? [90, 270] : TextOrientation.MayBeUpsideDown(original.Text) ? [180] : [];
         foreach (var rotation in rotations)
@@ -193,26 +219,20 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         var engine = scanningContext.OcrEngine;
         if (engine == null || string.IsNullOrEmpty(ocrParams.LanguageCode)) return null;
         ocrParams = ocrParams with { SparseText = true, Mode = ocrParams.Mode & ~OcrMode.WithPreProcess };
+        StampFinder? finder = null;
         await _stampOcrSemaphore.WaitAsync();
         try
         {
             if (cancelToken.IsCancellationRequested) return null;
             using var rotatedImage = Rotate(image, rotation);
             using var rendered = rotatedImage.Render();
-            var finder = new StampFinder(rendered);
+            finder = new StampFinder(rendered);
             var dates = new List<DateTime>();
             foreach (var stamp in finder.FindStamps())
             {
-                DateTime? date = null;
-                foreach (var resolution in StampResolutions)
-                {
-                    using var stampImage = finder.GetImage(stamp, resolution);
-                    var text = await ReadStampText(stampImage);
-                    var newDate = extractor.ExtractStampDate(text, invoiceDate);
-                    bool isReliable = newDate != null && (date == null || date == newDate);
-                    date = isReliable ? newDate : null;
-                    if (!isReliable) break;
-                }
+                // Stamps are normally wider than tall, but they can be upside down
+                var area = stamp.Width >= stamp.Height ? stamp : stamp.Turn();
+                var date = await ReadDate(area) ?? await ReadDate(area.Turn().Turn());
                 if (date != null) dates.Add(date.Value);
             }
             return dates.Distinct().Count() == 1 ? dates[0] : null;
@@ -220,6 +240,19 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         finally
         {
             _stampOcrSemaphore.Release();
+        }
+
+        async Task<DateTime?> ReadDate(StampFinder.Area area)
+        {
+            DateTime? date = null;
+            foreach (var resolution in StampResolutions)
+            {
+                using var stampImage = finder!.GetImage(area, resolution);
+                var newDate = extractor.ExtractStampDate(await ReadStampText(stampImage), invoiceDate);
+                if (newDate == null || date != null && date != newDate) return null;
+                date = newDate;
+            }
+            return date;
         }
 
         async Task<string> ReadStampText(IMemoryImage stampImage)
@@ -248,9 +281,9 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     }
 
     private Task<PageText> ReadText(ProcessedImage image, IMemoryImage rendered, OcrParams ocrParams,
-        CancellationToken cancelToken)
+        CancellationToken cancelToken, bool ignorePdfText = false)
     {
-        var pdfText = PdfExporter.ReadPdfText(image, scanningContext.Logger);
+        var pdfText = ignorePdfText ? null : PdfExporter.ReadPdfText(image, scanningContext.Logger);
         if (!string.IsNullOrWhiteSpace(pdfText))
         {
             return Task.FromResult(new PageText(pdfText!, false));

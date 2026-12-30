@@ -12,7 +12,7 @@ internal class StampFinder
     private const int CELLS_PER_INCH = 25;
     private const int MAX_GAP = 2;
     // Stamps can have very light ink
-    private const int DARK_THRESHOLD = 205;
+    private const int MIN_CONTRAST = 40;
     private const double MIN_WIDTH = 1, MAX_WIDTH = 4, MIN_HEIGHT = 0.6, MAX_HEIGHT = 2.8;
     private const double MARGIN = 0.07;
     private const int MAX_STAMPS = 6;
@@ -21,6 +21,7 @@ internal class StampFinder
     private readonly int _width;
     private readonly int _height;
     private readonly double _pixelsPerInch;
+    private readonly int _darkThreshold;
     private readonly ImageContext _imageContext;
 
     public StampFinder(IMemoryImage image)
@@ -33,6 +34,10 @@ internal class StampFinder
         // The resolution of the image isn't always known, but we expect the usual paper sizes
         _pixelsPerInch = Math.Min(_width, _height) / PAGE_WIDTH_INCHES;
         _imageContext = image.ImageContext;
+        // The paper isn't always white
+        var histogram = new int[256];
+        foreach (var value in _gray) histogram[value]++;
+        _darkThreshold = Array.IndexOf(histogram, histogram.Max()) - MIN_CONTRAST;
     }
 
     /// <summary>
@@ -91,7 +96,7 @@ internal class StampFinder
             int row = Math.Min((int) (y / cellSize), rows - 1);
             for (int x = 0; x < _width; x++)
             {
-                if (_gray[y * _width + x] < DARK_THRESHOLD) darkPixels[Math.Min((int) (x / cellSize), columns - 1), row]++;
+                if (_gray[y * _width + x] < _darkThreshold) darkPixels[Math.Min((int) (x / cellSize), columns - 1), row]++;
             }
         }
         // This ignores the noise from the scanner
@@ -155,5 +160,11 @@ internal class StampFinder
     /// <summary>
     /// A rectangle in inches. The center is in the coordinate system rotated by the angle.
     /// </summary>
-    public record Area(double Angle, double CenterU, double CenterV, double Width, double Height);
+    public record Area(double Angle, double CenterU, double CenterV, double Width, double Height)
+    {
+        /// <summary>
+        /// Gets the same area rotated by 90 degrees.
+        /// </summary>
+        public Area Turn() => new(Angle + Math.PI / 2, CenterV, -CenterU, Height, Width);
+    }
 }

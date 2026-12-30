@@ -280,6 +280,18 @@ public class DocumentDataExtractorTests : ContextualTests
         Assert.Equal(expected, extractor.Extract("CUIT: 30-71234567-1").HealthInsurer);
     }
 
+    [Theory]
+    [InlineData("MESA DE ENTRADA\nLa recepción no implica\naceptación del contenido\n8\n17 ABR 2026\nTotal", "2026-04-17")]
+    [InlineData("Prestaciones del 17 de abril de 2026", null)]
+    [InlineData("17 ABR 2026\n18 ABR 2026", null)]
+    [InlineData("17 FEB 2026", null)]
+    public void UnlabelledStampDate(string text, string expected)
+    {
+        var extractor = new DocumentDataExtractor(DocumentKeywords.Load(FolderPath), CurrentDate);
+        Assert.Equal(expected,
+            extractor.ExtractUnlabelledStampDate(text, new DateTime(2026, 3, 28))?.ToString("yyyy-MM-dd"));
+    }
+
     internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "")
     {
         var json = $"{{\"ver\":1,\"fecha\":\"{date}\",\"cuit\":30123456781,\"nroCmp\":{number},\"importe\":1500.5," +
