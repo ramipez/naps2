@@ -283,11 +283,47 @@ public class DocumentDataExtractorTests : ContextualTests
     }
 
     [Theory]
+    [InlineData("Apellido y Nombre / Razón Social", "EJEMPLO MEDICA SA", "EJEMPLO MEDICA")]
+    [InlineData("Apellido y Nombre / Razón Social", "EJEMPL! MEDICA SA", "EJEMPLO MEDICA")]
+    [InlineData("Apeilido y Nombre / Razón Social", "EJEMPLO MEDICA", "EJEMPLO MEDICA")]
+    // It can't be read, but it's another insurer
+    [InlineData("Apellido y Nombre / Razón Social", "E.-J4MP NEDCA", null)]
+    [InlineData("Apellido y Nombre / Razón Social", "", "OTRA SALUD")]
+    public void InvoiceRecipientWithoutQrCode(string label, string recipient, string expected)
+    {
+        Directory.CreateDirectory(FolderPath);
+        File.WriteAllText(Path.Combine(FolderPath, DocumentKeywords.HEALTH_INSURERS_FILE), "OTRA SALUD\nEJEMPLO MEDICA");
+
+        var data = Extract($"Municipalidad de Tandil\nOTRA SALUD\n{label}: {recipient}");
+
+        Assert.Equal(expected, data.HealthInsurer);
+    }
+
+    [Theory]
+    [InlineData("Municipalidad de Tandil 0003-00001234\nMunicipalidad de Azul 0002-00000777", null)]
+    [InlineData("Municipalidad de Tandil 0003-00001234\nMunicipalidad de Tandil 0003-00001235", "TANDIL")]
+    [InlineData("Municipalidad de Tandil\nComprobante asociado: 0003-00001234\nMunicipalidad de Azul", "TANDIL")]
+    public void ListOfInvoices(string text, string expectedTown)
+    {
+        var data = Extract("OSECAC\n" + text);
+
+        Assert.Equal(expectedTown, data.Town);
+        Assert.Equal(expectedTown == null, data.IsInvoiceList);
+        Assert.Equal("OSECAC", data.HealthInsurer);
+        // It isn't another page of an invoice
+        Assert.Equal(expectedTown != null, data.IsCompatibleWith(Extract("Municipalidad de Tandil\nOSECAC")));
+    }
+
+    [Theory]
     // The CUIT in the list is 30-71234567-1
     [InlineData("30-71234567-1", "MISIGLA")]
     [InlineData("30-71234667-1", "MISIGLA")]
     [InlineData("30-71234661-1", "OSPE")]
     [InlineData("33-71234567-1", "MISIGLA")]
+    [InlineData("307123456671", "MISIGLA")]
+    [InlineData("3071234561", "MISIGLA")]
+    [InlineData("30-7123456-1", "MISIGLA")]
+    [InlineData("307123451", "OSPE")]
     public void InsurerCuitWithErrors(string cuit, string expected)
     {
         Directory.CreateDirectory(FolderPath);
@@ -343,6 +379,15 @@ public class DocumentDataExtractorTests : ContextualTests
     [Theory]
     [InlineData("Punto de Venta: 00003 Comp. Nro: 00001234", "00003-00001234")]
     [InlineData("Punto de Venta: 00003\nComp. Nro: 00001234\nFac. C: 00002-00000999", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003 1 Comp. Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003 ¡ Comp.Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003 tComp.Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003 'Comp. Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003 (Comp. Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003 |<Comp. Nro: 00001234", "00003-00001234")]
+    // The order of the text can be different
+    [InlineData("Punto de Venta: 00003\nFecha de Emisión:\nCUIT: 30123456781\nComp. Nro: 00001234", "00003-00001234")]
+    [InlineData("Punto de Venta: 00003\nOriginal\nComp. Nro: 00001234\nComp. Nro: 00001235", null)]
     [InlineData("Factura B N° 0003-00001234", "00003-00001234")]
     [InlineData("Remito Nro: 0001-00000777\nNro. 0003 - 00001234", "00003-00001234")]
     // It isn't clear which one it is
@@ -352,8 +397,8 @@ public class DocumentDataExtractorTests : ContextualTests
     public void InvoiceNumber(string text, string expected)
     {
         Assert.Equal(expected, Extract("Fecha de Emisión: 03/11/2026\n" + text).InvoiceNumber);
-        // Only invoices have a number
-        Assert.Null(Extract(text.Replace("Factura B", "")).InvoiceNumber);
+        // Only invoices have a number, but the point of sale is enough to know it's an invoice
+        Assert.Equal(text.StartsWith("Punto de Venta") ? expected : null, Extract(text.Replace("Factura B", "")).InvoiceNumber);
     }
 
     internal static string CreateInvoiceQr(int number, int recipientType, long recipient, string date = "",

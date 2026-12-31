@@ -13,6 +13,10 @@ internal static class BarcodeDetector
     // Equivalent to an A4 page at 200 dpi
     private const int MAX_PIXELS_TO_ENLARGE = 4_000_000;
 
+    private const int MAX_ENLARGED_PIXELS = 16_000_000;
+
+    private static readonly double[] EnlargedScales = [2, 2.67, 1.75];
+
     private static readonly BarcodeFormat PATCH_T_FORMAT = BarcodeFormat.CODE_39;
 
     public static Barcode Detect(IMemoryImage image, BarcodeDetectionOptions options)
@@ -42,10 +46,23 @@ internal static class BarcodeDetector
     public static IReadOnlyList<QrCode> DetectQrCodes(IMemoryImage image)
     {
         var qrCodes = DetectQrCodesAtOriginalSize(image);
-        if (qrCodes.Count > 0 || (long) image.Width * image.Height > MAX_PIXELS_TO_ENLARGE) return qrCodes;
-        // With ~2 pixels per module ZXing often can't find or read the QR code, but it can if the image is larger
-        using var enlarged = image.Clone().PerformTransform(new ScaleTransform(2));
-        return DetectQrCodesAtOriginalSize(enlarged);
+        if (qrCodes.Count == 0 && (long) image.Width * image.Height > MAX_PIXELS_TO_ENLARGE)
+        {
+            // At higher resolutions the noise can be a problem, and it's removed by making the image smaller
+            var scale = Math.Sqrt(MAX_PIXELS_TO_ENLARGE / ((double) image.Width * image.Height)) * 0.99;
+            using var reduced = image.Clone().PerformTransform(new ScaleTransform(scale));
+            return DetectQrCodes(reduced);
+        }
+        // With ~2 pixels per module ZXing often can't find or read the QR code, but it can if the image is larger. How the
+        // pixels are combined at each size also matters if the image is blurry or has noise.
+        foreach (var scale in EnlargedScales)
+        {
+            if (qrCodes.Count > 0) break;
+            if (image.Width * scale * image.Height * scale > MAX_ENLARGED_PIXELS) continue;
+            using var scaled = image.Clone().PerformTransform(new ScaleTransform(scale));
+            qrCodes = DetectQrCodesAtOriginalSize(scaled);
+        }
+        return qrCodes;
     }
 
     private static IReadOnlyList<QrCode> DetectQrCodesAtOriginalSize(IMemoryImage image)
