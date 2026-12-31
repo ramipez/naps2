@@ -180,11 +180,14 @@ public class CommandLineIntegrationTests : ContextualTests
     [Fact]
     public async Task ImportAndExportWithOcr()
     {
+        // This is a scanned page that's slightly tilted, so it's straightened before OCR
+        var scannedPage = LoadImage(PdfResources.word_patcht_p1);
+        scannedPage = scannedPage.PerformTransform(Deskewer.GetDeskewTransform(scannedPage));
         SetUpFakeOcr(new()
         {
             { LoadImage(PdfResources.word_p1), "Page one." },
             { LoadImage(PdfResources.word_p2), "Page two." },
-            { LoadImage(PdfResources.word_patcht_p1), "Sized for printing unscaled" }
+            { scannedPage, "Sized for printing unscaled" }
         });
         InstallFakeOcrLanguage("eng");
         var importPath = P("import.pdf");
@@ -199,6 +202,23 @@ public class CommandLineIntegrationTests : ContextualTests
                 OcrLang = "eng"
             });
         PdfAsserts.AssertContainsTextOnce("Sized for printing unscaled", path);
+        AssertRecoveryCleanedUp();
+    }
+
+    [Fact]
+    public async Task DocumentPlaceholder()
+    {
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nPaciente: PEREZ, JUAN DNI: 12.345.678", splitWords: true);
+        InstallFakeOcrLanguage("eng");
+        await _automationHelper.RunCommand(
+            new AutomatedScanningOptions
+            {
+                OutputPath = P("$(doc).pdf"),
+                Verbose = true,
+                OcrLang = "eng"
+            },
+            ImageResources.dog_b_p300);
+        PdfAsserts.AssertImages(P($"TANDIL-PEREZ-JUAN-12345678-{DateTime.Now:yyyy-MM-dd}.pdf"), ImageResources.dog_b_p300);
         AssertRecoveryCleanedUp();
     }
 

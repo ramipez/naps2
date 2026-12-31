@@ -321,7 +321,8 @@ internal class ScanPerformer : IScanPerformer
             Contrast = scanProfile.Contrast,
             Dpi = scanProfile.Resolution.Dpi,
             Quality = scanProfile.Quality,
-            AutoDeskew = scanProfile.AutoDeskew,
+            // OCR is more accurate if the text is straight
+            AutoDeskew = scanProfile.AutoDeskew || !string.IsNullOrEmpty(scanParams.OcrParams?.LanguageCode),
             AutoCrop = scanProfile.AutoCrop,
             CorrectionMode = scanProfile.DocumentCorrection ? CorrectionMode.Document : CorrectionMode.None,
             RotateDegrees = scanProfile.RotateDegrees,

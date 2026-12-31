@@ -1,4 +1,5 @@
 ﻿using System.Collections.Immutable;
+using NAPS2.ImportExport.Documents;
 using NAPS2.Config.Model;
 using NAPS2.Escl;
 using NAPS2.ImportExport.Email;
@@ -28,6 +29,9 @@ public class CommonConfig
 
     [User]
     public ImmutableHashSet<string> BackgroundOperations { get; set; } = ImmutableHashSet<string>.Empty;
+
+    [Common]
+    public ImmutableList<PageSortField> SortPagesFields { get; set; } = ImmutableList<PageSortField>.Empty;
 
     [Common]
     public ImmutableList<NamedPageSize> CustomPageSizePresets { get; set; } = ImmutableList<NamedPageSize>.Empty;

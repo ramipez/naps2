@@ -308,4 +308,28 @@ public class NameManagerTests : ContextualTests
         File.WriteAllText(P("scan_2024.pdf"), "");
         Assert.Equal(P("scan_2024.1.pdf"), Get(P("scan_$(YYYY).pdf"), context));
     }
+
+    [Theory]
+    [InlineData("$(municipio) $(presentacion).pdf", "TANDIL.pdf")]
+    [InlineData("$(presentacion) - $(municipio).pdf", "TANDIL.pdf")]
+    [InlineData("$(Municipio)-$(presentacion)-x.pdf", "TANDIL-x.pdf")]
+    [InlineData("$(presentacion).pdf", "SIN PRESENTACION.pdf")]
+    [InlineData("a/$(presentacion)/$(municipio).pdf", "a/SIN PRESENTACION/TANDIL.pdf")]
+    [InlineData("a\\$(presentacion)\\$(municipio).pdf", "a\\SIN PRESENTACION\\TANDIL.pdf")]
+    public void DocumentPlaceholders(string input, string expected)
+    {
+        var values = new Dictionary<string, string> { { "$(municipio)", "TANDIL" }, { "$(presentacion)", "" } };
+        Assert.True(NameManager.NeedsDocumentName(input));
+        Assert.Equal(expected,
+            new NameManager().Get(input, new NameContext { DateTime = DateTime.Now, DocumentValues = values }));
+    }
+
+    [Theory]
+    [InlineData("a/$(municipio)/x.pdf", true)]
+    [InlineData("a/$(YYYY)/$(municipio).pdf", false)]
+    [InlineData(null, false)]
+    public void HasDocumentFolder(string input, bool expected)
+    {
+        Assert.Equal(expected, NameManager.HasDocumentFolder(input));
+    }
 }

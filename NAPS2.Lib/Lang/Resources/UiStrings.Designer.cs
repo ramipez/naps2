@@ -855,6 +855,42 @@ namespace NAPS2.Lang.Resources {
             }
         }
         
+        internal static string DocumentPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentPlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentHealthInsurerPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentHealthInsurerPlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentInvoiceDatePlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentInvoiceDatePlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentInvoiceNumberPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentInvoiceNumberPlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentReceptionDatePlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentReceptionDatePlaceholder", resourceCulture);
+            }
+        }
+        
+        internal static string DocumentTownPlaceholder {
+            get {
+                return ResourceManager.GetString("DocumentTownPlaceholder", resourceCulture);
+            }
+        }
+        
         internal static string Donate {
             get {
                 return ResourceManager.GetString("Donate", resourceCulture);
@@ -2025,6 +2061,12 @@ namespace NAPS2.Lang.Resources {
             }
         }
         
+        internal static string RecognizingDocument {
+            get {
+                return ResourceManager.GetString("RecognizingDocument", resourceCulture);
+            }
+        }
+        
         internal static string RememberTheseSettings {
             get {
                 return ResourceManager.GetString("RememberTheseSettings", resourceCulture);
@@ -2508,6 +2550,66 @@ namespace NAPS2.Lang.Resources {
         internal static string SpaceKey {
             get {
                 return ResourceManager.GetString("SpaceKey", resourceCulture);
+            }
+        }
+        
+        internal static string SortPages {
+            get {
+                return ResourceManager.GetString("SortPages", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesFormTitle {
+            get {
+                return ResourceManager.GetString("SortPagesFormTitle", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesHealthInsurer {
+            get {
+                return ResourceManager.GetString("SortPagesHealthInsurer", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesInvoiceDate {
+            get {
+                return ResourceManager.GetString("SortPagesInvoiceDate", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesInvoiceNumber {
+            get {
+                return ResourceManager.GetString("SortPagesInvoiceNumber", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesNoData {
+            get {
+                return ResourceManager.GetString("SortPagesNoData", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesNone {
+            get {
+                return ResourceManager.GetString("SortPagesNone", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesPrompt {
+            get {
+                return ResourceManager.GetString("SortPagesPrompt", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesReceptionDate {
+            get {
+                return ResourceManager.GetString("SortPagesReceptionDate", resourceCulture);
+            }
+        }
+        
+        internal static string SortPagesTown {
+            get {
+                return ResourceManager.GetString("SortPagesTown", resourceCulture);
             }
         }
         

@@ -34,6 +34,8 @@ public class PdfExporter
         _logger = scanningContext.Logger;
     }
 
+    internal ScanningContext ScanningContext => _scanningContext;
+
     public Task<bool> Export(string path, ICollection<ProcessedImage> images,
         PdfExportParams? exportParams = null, OcrParams? ocrParams = null, ProgressHandler progress = default)
         => Export(new OutputPathOrStream(path, null), images, exportParams, ocrParams, progress);
@@ -375,25 +377,8 @@ public class PdfExporter
     private PageExportState CheckIfOcrNeededStep(PageExportState state)
     {
         if (state.CancelToken.IsCancellationRequested) return state;
-        try
-        {
-            if (state.Image.Storage is ImageFileStorage fileStorage)
-            {
-                state.NeedsOcr = !new PdfiumPdfReader()
-                    .ReadTextByPage(fileStorage.FullPath)
-                    .Any(x => x.Trim().Length > 0);
-            }
-            else if (state.Image.Storage is ImageMemoryStorage memoryStorage)
-            {
-                state.NeedsOcr = !new PdfiumPdfReader()
-                    .ReadTextByPage(memoryStorage.Stream.GetBuffer(), (int) memoryStorage.Stream.Length)
-                    .Any(x => x.Trim().Length > 0);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Could not import PDF page for possible OCR, falling back to non-OCR path");
-        }
+        // If the text couldn't be read we fall back to the non-OCR path
+        state.NeedsOcr = ReadPdfText(state.Image, _logger) is { } text && text.Trim().Length == 0;
         return state;
     }
 
@@ -583,6 +568,57 @@ public class PdfExporter
         realHeight = Math.Round(realHeight, 3);
 
         return (realWidth, realHeight);
+    }
+
+    /// <summary>
+    /// Gets the existing text of an image that's stored as a PDF page. Returns null if the image isn't stored as a PDF
+    /// (or it's been transformed so the PDF page can't be used as is), or if the PDF couldn't be read.
+    /// </summary>
+    internal static string? ReadPdfText(ProcessedImage image, ILogger logger)
+    {
+        if (!IsPdfStorage(image.Storage) || image.TransformState != TransformState.Empty)
+        {
+            return null;
+        }
+        try
+        {
+            var pages = image.Storage switch
+            {
+                ImageFileStorage fileStorage => new PdfiumPdfReader().ReadTextByPage(fileStorage.FullPath),
+                ImageMemoryStorage memoryStorage => new PdfiumPdfReader()
+                    .ReadTextByPage(memoryStorage.Stream.GetBuffer(), (int) memoryStorage.Stream.Length),
+                _ => []
+            };
+            return string.Join("\n", pages);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not read PDF page text");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether the image is a PDF page that was scanned, so any text in it is hidden and comes from a previous OCR.
+    /// </summary>
+    internal static bool IsScannedPdf(ProcessedImage image, ILogger logger)
+    {
+        if (!IsPdfStorage(image.Storage)) return false;
+        try
+        {
+            return image.Storage switch
+            {
+                ImageFileStorage fileStorage => new PdfiumPdfReader().IsScanned(fileStorage.FullPath),
+                ImageMemoryStorage memoryStorage => new PdfiumPdfReader()
+                    .IsScanned(memoryStorage.Stream.GetBuffer(), (int) memoryStorage.Stream.Length),
+                _ => false
+            };
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not read PDF page objects");
+            return false;
+        }
     }
 
     private static bool IsPdfStorage(IImageStorage storage) => storage switch

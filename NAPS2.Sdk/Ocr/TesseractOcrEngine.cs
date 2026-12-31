@@ -77,6 +77,10 @@ public class TesseractOcrEngine : IOcrEngine
                 PreProcessImage(scanningContext, imagePath);
             }
             var configVals = "-c tessedit_create_hocr=1 -c hocr_font_info=1";
+            if (ocrParams.SparseText)
+            {
+                configVals += " --psm 11";
+            }
             var startInfo = new ProcessStartInfo
             {
                 FileName = _tesseractPath,

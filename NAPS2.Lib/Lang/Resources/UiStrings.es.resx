@@ -564,6 +564,27 @@
   <data name="AutoIncrementing2Digit" xml:space="preserve">
     <value>Número autoincremental (2 dígitos)</value>
   </data>
+  <data name="DocumentPlaceholder" xml:space="preserve">
+    <value>Separar en PDF por pueblo y obra social o persona</value>
+  </data>
+  <data name="DocumentHealthInsurerPlaceholder" xml:space="preserve">
+    <value>Sigla de la obra social</value>
+  </data>
+  <data name="DocumentInvoiceDatePlaceholder" xml:space="preserve">
+    <value>Fecha de emisión de la factura</value>
+  </data>
+  <data name="DocumentInvoiceNumberPlaceholder" xml:space="preserve">
+    <value>Número de factura (un PDF por factura)</value>
+  </data>
+  <data name="DocumentReceptionDatePlaceholder" xml:space="preserve">
+    <value>Fecha de presentación o entrada (sello)</value>
+  </data>
+  <data name="DocumentTownPlaceholder" xml:space="preserve">
+    <value>Municipio que hace la factura</value>
+  </data>
+  <data name="RecognizingDocument" xml:space="preserve">
+    <value>Reconociendo documento...</value>
+  </data>
   <data name="AutoIncrementing1Digit" xml:space="preserve">
     <value>Número autoincremental (1 dígitos)</value>
   </data>
@@ -1088,5 +1109,35 @@ If your scanner doesn't support "Duplex" scanning, follow these instructions:
   </data>
   <data name="PauseKey" xml:space="preserve">
     <value>Pause</value>
+  </data>
+  <data name="SortPages" xml:space="preserve">
+    <value>Ordenar por datos de la factura...</value>
+  </data>
+  <data name="SortPagesFormTitle" xml:space="preserve">
+    <value>Ordenar páginas</value>
+  </data>
+  <data name="SortPagesHealthInsurer" xml:space="preserve">
+    <value>Obra social</value>
+  </data>
+  <data name="SortPagesInvoiceDate" xml:space="preserve">
+    <value>Fecha de emisión</value>
+  </data>
+  <data name="SortPagesInvoiceNumber" xml:space="preserve">
+    <value>Número de factura</value>
+  </data>
+  <data name="SortPagesNoData" xml:space="preserve">
+    <value>No se encontraron datos para ordenar las páginas. Si son escaneadas, revisá que el OCR esté activado.</value>
+  </data>
+  <data name="SortPagesNone" xml:space="preserve">
+    <value>(Ninguno)</value>
+  </data>
+  <data name="SortPagesPrompt" xml:space="preserve">
+    <value>Ordenar todas las páginas por, según prioridad:</value>
+  </data>
+  <data name="SortPagesReceptionDate" xml:space="preserve">
+    <value>Fecha de presentación o entrada</value>
+  </data>
+  <data name="SortPagesTown" xml:space="preserve">
+    <value>Municipio</value>
   </data>
 </root>

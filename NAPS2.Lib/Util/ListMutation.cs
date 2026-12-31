@@ -237,6 +237,26 @@ public abstract class ListMutation<T> where T : notnull
     }
 
     /// <summary>
+    /// Puts the given items in the given order. Other items stay where they are, and items that aren't in the list anymore
+    /// are ignored.
+    /// </summary>
+    public class Arrange(IEnumerable<T> items) : ListMutation<T>
+    {
+        private readonly List<T> _items = items.ToList();
+
+        public override void Apply(List<T> list, ref ListSelection<T> selection)
+        {
+            var itemsInList = new HashSet<T>(list);
+            var itemsToPlace = new HashSet<T>(_items);
+            using var next = _items.Where(itemsInList.Contains).ToList().GetEnumerator();
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (itemsToPlace.Contains(list[i]) && next.MoveNext()) list[i] = next.Current;
+            }
+        }
+    }
+
+    /// <summary>
     /// Reverses the order of the selection.
     /// </summary>
     public class ReverseSelection : ListMutation<T>

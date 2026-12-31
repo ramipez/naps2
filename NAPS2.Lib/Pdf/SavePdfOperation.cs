@@ -1,4 +1,5 @@
 ﻿using NAPS2.ImportExport;
+using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Email;
 using NAPS2.Ocr;
 
@@ -10,14 +11,16 @@ internal class SavePdfOperation : OperationBase
     private readonly IOverwritePrompt _overwritePrompt;
     private readonly NameManager _nameManager;
     private readonly IEmailProviderFactory? _emailProviderFactory;
+    private readonly DocumentRecognizer _documentRecognizer;
 
     public SavePdfOperation(PdfExporter pdfExporter, IOverwritePrompt overwritePrompt, NameManager nameManager,
-        IEmailProviderFactory? emailProviderFactory = null)
+        IEmailProviderFactory? emailProviderFactory = null, DocumentRecognizer? documentRecognizer = null)
     {
         _pdfExporter = pdfExporter;
         _overwritePrompt = overwritePrompt;
         _nameManager = nameManager;
         _emailProviderFactory = emailProviderFactory;
+        _documentRecognizer = documentRecognizer ?? new DocumentRecognizer(pdfExporter.ScanningContext);
 
         AllowCancel = true;
         AllowBackground = true;
@@ -52,22 +55,26 @@ internal class SavePdfOperation : OperationBase
         saveParams = saveParams with { BatchCount = Math.Max(saveParams.BatchCount ?? 1, imagesByFile.Length) };
         var context = NameContext.FromSaveParams(saveParams);
 
-        var reservations = Enumerable.Range(0, imagesByFile.Length)
+        // With placeholders like "$(doc)" we only know each name after recognizing the document
+        bool needsDocumentName = NameManager.NeedsDocumentName(fileName);
+        var reservations = Enumerable.Range(0, needsDocumentName ? 0 : imagesByFile.Length)
             .Select(i => _nameManager.Reserve(fileName, context with { BatchIndex = (context.BatchIndex ?? 0) + i }))
-            .ToDisposableList();
-        var fileNames = reservations.Select(x => x.Name).ToArray();
+            .ToList();
 
         Status = new OperationStatus
         {
-            StatusText = string.Format(UiStrings.SavingFormat, Path.GetFileName(fileNames[0])),
+            StatusText = needsDocumentName
+                ? UiStrings.RecognizingDocument
+                : string.Format(UiStrings.SavingFormat, Path.GetFileName(reservations[0].Name)),
             MaxProgress = images.Count
         };
 
         var singleFile = imagesByFile.Length == 1;
-        if (singleFile && saveParams.OverwriteMode.ShouldPromptForPath(fileNames[0]) &&
-            _overwritePrompt.ConfirmOverwrite(fileNames[0], multipleFiles: false) != OverwriteResponse.Overwrite)
+        if (singleFile && !needsDocumentName &&
+            saveParams.OverwriteMode.ShouldPromptForPath(reservations[0].Name) &&
+            _overwritePrompt.ConfirmOverwrite(reservations[0].Name, multipleFiles: false) != OverwriteResponse.Overwrite)
         {
-            reservations.Dispose();
+            reservations.ForEach(x => x.Dispose());
             FailedToStart();
             return false;
         }
@@ -75,8 +82,19 @@ internal class SavePdfOperation : OperationBase
         RunAsync(async () =>
         {
             bool result = false;
+            List<RecognizedDocument>? documents = null;
             try
             {
+                if (needsDocumentName)
+                {
+                    documents = await _documentRecognizer.Recognize(images, ocrParams, pdfSettings.SinglePagePdfs,
+                        context.DateTime, new ProgressHandler(OnProgress, CancelToken),
+                        NameManager.NeedsSeparateInvoices(fileName));
+                    imagesByFile = documents.Select(x => x.Images.ToArray()).ToArray();
+                    singleFile = imagesByFile.Length == 1;
+                    Status.CurrentProgress = 0;
+                    Status.MaxProgress = singleFile ? images.Count : imagesByFile.Length;
+                }
                 int i = 0;
                 foreach (var imagesForFile in imagesByFile)
                 {
@@ -85,21 +103,46 @@ internal class SavePdfOperation : OperationBase
                         result = false;
                         break;
                     }
-                    var currentFileName = fileNames[i];
+                    var document = documents?[i];
+                    if (document != null)
+                    {
+                        reservations.Add(_nameManager.Reserve(fileName, context with
+                        {
+                            BatchIndex = null,
+                            DocumentValues = document.PlaceholderValues,
+                            SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
+                        }));
+                    }
+                    var currentFileName = reservations[i].Name;
                     Status.StatusText = string.Format(UiStrings.SavingFormat, Path.GetFileName(currentFileName));
                     InvokeStatusChanged();
 
                     var progress = new ProgressHandler(singleFile ? OnProgress : null, CancelToken);
-                    result = await RunWithRetry(async () =>
-                            await WaitForFileNotInUse(currentFileName) &&
-                            await _pdfExporter.Export(currentFileName, imagesForFile,
-                                new PdfExportParams(pdfSettings.Metadata.Substitute(_nameManager, context.DateTime),
-                                    pdfSettings.Encryption, pdfSettings.Compat, pdfSettings.Compression),
-                                ocrParams, progress),
-                        GetSaveErrorMessage);
+                    // If the document was recognized its images are already straightened
+                    var imagesToExport = imagesForFile
+                        .Select(x => document != null ? x.Clone() : OcrDeskewer.Deskew(_pdfExporter.ScanningContext, x, ocrParams))
+                        .ToList();
+                    try
+                    {
+                        result = await RunWithRetry(async () =>
+                                await WaitForFileNotInUse(currentFileName) &&
+                                await _pdfExporter.Export(currentFileName, imagesToExport,
+                                    new PdfExportParams(pdfSettings.Metadata.Substitute(_nameManager, context.DateTime),
+                                        pdfSettings.Encryption, pdfSettings.Compat, pdfSettings.Compression),
+                                    ocrParams, progress),
+                            GetSaveErrorMessage);
+                    }
+                    finally
+                    {
+                        imagesToExport.ForEach(x => x.Dispose());
+                    }
                     if (!result)
                     {
                         break;
+                    }
+                    if (document?.QrCodes.Any() == true && emailMessage == null)
+                    {
+                        QrTextFile.Write(Path.ChangeExtension(currentFileName, QrTextFile.EXTENSION), document);
                     }
                     emailMessage?.Attachments.Add(new EmailAttachment
                     {
@@ -128,7 +171,8 @@ internal class SavePdfOperation : OperationBase
             }
             finally
             {
-                reservations.Dispose();
+                reservations.ForEach(x => x.Dispose());
+                documents?.ForEach(x => x.Dispose());
                 GC.Collect();
             }
 

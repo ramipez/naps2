@@ -28,7 +28,14 @@ internal static class Deskewer
     private const double CLUSTER_TARGET_SPREAD = 2.01;
     private const double IGNORE_EDGE_FRACTION = 0.01;
 
-    public static RotationTransform GetDeskewTransform(IMemoryImage image) => new RotationTransform(-GetSkewAngle(image));
+    // Rotating for less than the precision of the angles isn't worth the loss of quality
+    private const double MIN_ANGLE = 0.2;
+
+    public static RotationTransform GetDeskewTransform(IMemoryImage image)
+    {
+        var angle = GetSkewAngle(image);
+        return new RotationTransform(Math.Abs(angle) < MIN_ANGLE ? 0 : -angle);
+    }
         
     public static double GetSkewAngle(IMemoryImage image)
     {

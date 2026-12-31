@@ -1,5 +1,6 @@
 using NAPS2.EtoForms.Notifications;
 using NAPS2.ImportExport;
+using NAPS2.ImportExport.Documents;
 
 namespace NAPS2.EtoForms.Desktop;
 
@@ -58,6 +59,15 @@ public class ImageListActions
     public void AltInterleave() => _imageList.Mutate(new ImageListMutation.AltInterleave(), Selection);
 
     public void AltDeinterleave() => _imageList.Mutate(new ImageListMutation.AltDeinterleave(), Selection);
+
+    public void SortPages(IReadOnlyList<PageSortField> fields)
+    {
+        var op = _operationFactory.Create<SortPagesOperation>();
+        if (op.Start(_imageList, fields, _config.DefaultOcrParams()))
+        {
+            _operationProgress.ShowProgress(op);
+        }
+    }
 
     public void ReverseAll() => _imageList.Mutate(new ImageListMutation.ReverseAll(), Selection);
 

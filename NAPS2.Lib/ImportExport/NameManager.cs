@@ -24,6 +24,13 @@ public class NameManager
     public const string NUMBER_3_DIGITS = "$(nnn)";
     public const string NUMBER_2_DIGITS = "$(nn)";
     public const string NUMBER_1_DIGIT = "$(n)";
+    public const string DOCUMENT = "$(doc)";
+    // The documents are Argentine invoices and forms, so these are in Spanish
+    public const string DOCUMENT_TOWN = "$(municipio)";
+    public const string DOCUMENT_HEALTH_INSURER = "$(obrasocial)";
+    public const string DOCUMENT_INVOICE_NUMBER = "$(factura)";
+    public const string DOCUMENT_INVOICE_DATE = "$(emision)";
+    public const string DOCUMENT_RECEPTION_DATE = "$(presentacion)";
     public const string FULL_DATE = "$(YYYY)-$(MM)-$(DD)";
     public const string FULL_TIME = "$(hh)_$(mm)_$(ss)";
 
@@ -38,7 +45,12 @@ public class NameManager
         { SECOND_2_DIGITS, dateTime => dateTime.ToString("ss") },
     };
 
+    private static readonly Regex DocumentPlaceholderPattern =
+        new(@"\$\((?:doc|municipio|obrasocial|factura|emision|presentacion)\)", RegexOptions.IgnoreCase);
+
     private static readonly Regex NumberPlaceholderPattern = new(@"\$\(n+\)");
+
+    private const string REMOVED = "\0";
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, int> _reserved;
@@ -50,6 +62,24 @@ public class NameManager
             : StringComparer.Ordinal;
         _reserved = new Dictionary<string, int>(comparer);
     }
+
+    /// <summary>
+    /// Whether the name has "$(doc)" or another placeholder about the document, so it must be recognized before computing
+    /// its name.
+    /// </summary>
+    public static bool NeedsDocumentName(string input) => DocumentPlaceholderPattern.IsMatch(input);
+
+    /// <summary>
+    /// Whether the name has the number of the invoice, so each invoice must be saved to its own file.
+    /// </summary>
+    public static bool NeedsSeparateInvoices(string input) =>
+        input.IndexOf(DOCUMENT_INVOICE_NUMBER, StringComparison.OrdinalIgnoreCase) != -1;
+
+    /// <summary>
+    /// Whether the folder depends on the document, so it can't be selected in a dialog before recognizing it.
+    /// </summary>
+    public static bool HasDocumentFolder(string? path) =>
+        !string.IsNullOrEmpty(path) && NeedsDocumentName(Path.GetDirectoryName(path) ?? "");
 
     /// <summary>
     /// Computes the name for the given input without reserving it.
@@ -82,6 +112,17 @@ public class NameManager
         if (numbering == Numbering.AlwaysUnlessDated)
         {
             numbering = DateReplacements.Keys.Any(result.Contains) ? Numbering.OnConflict : Numbering.Always;
+        }
+        if (context.DocumentValues != null && NeedsDocumentName(result))
+        {
+            result = ReplaceDocumentPlaceholders(result, context.DocumentValues);
+            if (numbering != Numbering.None)
+            {
+                // The name comes from the document and not from the user, so different documents can have the same name.
+                // They only need a number in that case, and must never overwrite each other.
+                numbering = Numbering.OnConflict;
+                context = context with { Overwrite = false };
+            }
         }
         foreach (var (placeholder, format) in DateReplacements)
         {
@@ -135,6 +176,26 @@ public class NameManager
         }
     }
 
+    private static string ReplaceDocumentPlaceholders(string path, IReadOnlyDictionary<string, string> values)
+    {
+        // Each folder is separate, as its name can't be empty
+        return string.Concat(Regex.Split(path, @"([/\\])").Select(part =>
+        {
+            // A value that's empty is removed with its separator, unless there's nothing else in the name
+            var shortPart = DocumentPlaceholderPattern.Replace(part, x => GetValue(x) == "" ? REMOVED : GetValue(x));
+            if (!shortPart.Contains(REMOVED)) return shortPart;
+            shortPart = Regex.Replace(shortPart, $@"^(?:{REMOVED}[ \-_,]*)+|[ \-_.,]*{REMOVED}", "");
+            return Path.GetFileNameWithoutExtension(shortPart).Any(char.IsLetterOrDigit)
+                ? shortPart
+                : DocumentPlaceholderPattern.Replace(part, x => GetValue(x) == "" ? "SIN " + GetName(x) : GetValue(x));
+        }));
+
+        string GetValue(Match match) =>
+            values.TryGetValue(match.Value.ToLowerInvariant(), out var value) ? value : match.Value;
+
+        static string GetName(Match match) => match.Value.Trim('$', '(', ')').ToUpperInvariant();
+    }
+
     private static Func<int, string> NumberFromPlaceholder(string name, Match numberMatch)
     {
         var prefix = name.Substring(0, numberMatch.Index);
@@ -158,7 +219,9 @@ public class NameManager
         {
             return true;
         }
-        return !context.Overwrite && File.Exists(path);
+        return !context.Overwrite &&
+               (File.Exists(path) || context.SiblingExtension != null &&
+                   File.Exists(Path.ChangeExtension(path, context.SiblingExtension)));
     }
 
     private string AddReservation(string path)

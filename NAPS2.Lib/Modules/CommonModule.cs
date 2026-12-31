@@ -2,6 +2,7 @@
 using Microsoft.Extensions.Logging;
 using NAPS2.EtoForms;
 using NAPS2.ImportExport;
+using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Email;
 using NAPS2.ImportExport.Email.Mapi;
 using NAPS2.Ocr;
@@ -27,6 +28,7 @@ public class CommonModule : Module
         builder.RegisterType<AutofacEmailProviderFactory>().As<IEmailProviderFactory>();
         builder.RegisterType<StubMapiWrapper>().As<IMapiWrapper>();
         builder.RegisterType<OcrRequestQueue>().AsSelf().SingleInstance();
+        builder.Register(ctx => new DocumentRecognizer(ctx.Resolve<ScanningContext>()));
 
         // Scan
         builder.RegisterType<ScanPerformer>().As<IScanPerformer>().SingleInstance();

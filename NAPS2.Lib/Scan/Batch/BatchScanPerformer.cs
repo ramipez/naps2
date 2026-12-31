@@ -3,6 +3,7 @@ using Eto.Forms;
 using NAPS2.EtoForms;
 using NAPS2.EtoForms.Ui;
 using NAPS2.ImportExport;
+using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Images;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
@@ -288,17 +289,30 @@ public class BatchScanPerformer : IBatchScanPerformer
             }
             if (GetSavePathExtension().ToLower() == ".pdf")
             {
-                using var reservation =
-                    _nameManager.Reserve(_savePath!, NameContext.FromSaveParams(saveParams));
                 try
                 {
-                    var exportParams = new PdfExportParams(
-                        _config.Get(c => c.PdfSettings.Metadata).Substitute(_nameManager, saveParams.DateTime),
-                        _config.Get(c => c.PdfSettings.Encryption),
-                        _config.Get(c => c.PdfSettings.Compat),
-                        _config.Get(c => c.PdfSettings.Compression));
-                    await _pdfExporter.Export(reservation.Name, images, exportParams, _config.DefaultOcrParams(),
-                        _cancelToken);
+                    if (NameManager.NeedsDocumentName(_savePath!))
+                    {
+                        var documents = await new DocumentRecognizer(_pdfExporter.ScanningContext)
+                            .Recognize(images, _config.DefaultOcrParams(), false, saveParams.DateTime, _cancelToken,
+                                NameManager.NeedsSeparateInvoices(_savePath!));
+                        try
+                        {
+                            foreach (var document in documents)
+                            {
+                                _cancelToken.ThrowIfCancellationRequested();
+                                await SavePdf(document.Images.ToList(), saveParams, document);
+                            }
+                        }
+                        finally
+                        {
+                            documents.ForEach(x => x.Dispose());
+                        }
+                    }
+                    else
+                    {
+                        await SavePdf(images, saveParams, null);
+                    }
                 }
                 finally
                 {
@@ -313,6 +327,44 @@ public class BatchScanPerformer : IBatchScanPerformer
                 var op = _operationFactory.Create<SaveImagesOperation>();
                 op.Start(_savePath!, images, _config.Get(c => c.ImageSettings), saveParams);
                 await op.Success;
+            }
+        }
+
+        private async Task SavePdf(List<ProcessedImage> images, SaveParams saveParams, RecognizedDocument? document)
+        {
+            var nameContext = NameContext.FromSaveParams(saveParams);
+            if (document != null)
+            {
+                nameContext = nameContext with
+                {
+                    BatchIndex = null,
+                    DocumentValues = document.PlaceholderValues,
+                    SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
+                };
+            }
+            using var reservation = _nameManager.Reserve(_savePath!, nameContext);
+            var exportParams = new PdfExportParams(
+                _config.Get(c => c.PdfSettings.Metadata).Substitute(_nameManager, saveParams.DateTime),
+                _config.Get(c => c.PdfSettings.Encryption),
+                _config.Get(c => c.PdfSettings.Compat),
+                _config.Get(c => c.PdfSettings.Compression));
+            var ocrParams = _config.DefaultOcrParams();
+            // If the document was recognized its images are already straightened
+            var imagesToExport = images.Select(x =>
+                document != null ? x.Clone() : OcrDeskewer.Deskew(_pdfExporter.ScanningContext, x, ocrParams)).ToList();
+            bool success;
+            try
+            {
+                success = await _pdfExporter.Export(reservation.Name, imagesToExport, exportParams, ocrParams,
+                    _cancelToken);
+            }
+            finally
+            {
+                imagesToExport.ForEach(x => x.Dispose());
+            }
+            if (success && document?.QrCodes.Any() == true)
+            {
+                QrTextFile.Write(Path.ChangeExtension(reservation.Name, QrTextFile.EXTENSION), document);
             }
         }
 

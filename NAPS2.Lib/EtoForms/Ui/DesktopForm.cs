@@ -408,6 +408,7 @@ public abstract class DesktopForm : EtoFormBase
                     .Append(Commands.AltDeinterleave)
                     .Separator();
             }
+            menuProvider.Append(Commands.SortPages).Separator();
             menuProvider.SubMenu(Commands.ReverseMenu, new MenuProvider()
                 .Append(Commands.ReverseAll)
                 .Append(Commands.ReverseSelected));
