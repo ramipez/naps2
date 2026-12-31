@@ -222,7 +222,8 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 : await ReadTextInAnyOrientation(image, rendered, ocrParams, cancelToken);
             var data = extractor.Extract(text, invoice);
             if (rotation == 0 && HasPdfText(image) && (DocumentDataExtractor.IsIncomplete(data, text) ||
-                    data.IsInsurerDoubtful && PdfExporter.IsScannedPdf(image, scanningContext.Logger)))
+                    (data.IsInsurerDoubtful || data.InvoiceDate != null && data.InvoiceNumber == null) &&
+                    PdfExporter.IsScannedPdf(image, scanningContext.Logger)))
             {
                 // The text in the PDF can be from a previous OCR that wasn't good
                 var (newText, newRotation) = await ReadRenderedText(image, ocrParams, cancelToken);
@@ -313,7 +314,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     }
 
     private static int CountFields(DocumentData data) =>
-        new[] { data.Town != null, data.HasSubject, data.HasSubject && !data.IsInsurerDoubtful, data.InvoiceDate != null }.Count(x => x);
+        new[] { data.Town != null, data.HasSubject, data.HasSubject && !data.IsInsurerDoubtful, data.InvoiceDate != null, data.InvoiceNumber != null }.Count(x => x);
 
     private bool HasPdfText(ProcessedImage image) => OcrDeskewer.HasPdfText(scanningContext, image);
 

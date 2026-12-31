@@ -37,6 +37,29 @@ public class BarcodeDetectorTests : ContextualTests
     }
 
     [Fact]
+    public void DetectQrCodes_NoiseInHighResolutionPage()
+    {
+        // Like a page scanned at 300 dpi
+        const int width = 2480, height = 3508;
+        using var qrImage = CreateQrImage(LongText, 5, 0.7);
+        var qrPixels = new byte[qrImage.Width * qrImage.Height];
+        new CopyBitwiseImageOp().Perform(qrImage, qrPixels, new PixelInfo(qrImage.Width, qrImage.Height, SubPixelType.Gray));
+        var random = new Random(1);
+        var pixels = new byte[width * height];
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            int x = i % width - 200, y = i / width - 2900;
+            bool isQr = x >= 0 && y >= 0 && x < qrImage.Width && y < qrImage.Height;
+            var color = 60 + (isQr ? qrPixels[y * qrImage.Width + x] : 245) * 0.65 + (random.NextDouble() - 0.5) * 160;
+            pixels[i] = (byte) Math.Max(0, Math.Min(255, color));
+        }
+        using var image = ImageContext.Create(width, height, ImagePixelFormat.Gray8);
+        new CopyBitwiseImageOp().Perform(pixels, new PixelInfo(width, height, SubPixelType.Gray), image);
+
+        Assert.Equal(LongText, Assert.Single(BarcodeDetector.DetectQrCodes(image)).Text);
+    }
+
+    [Fact]
     public void DetectQrCodes_None()
     {
         Assert.Empty(BarcodeDetector.DetectQrCodes(LoadImage(ImageResources.dog)));

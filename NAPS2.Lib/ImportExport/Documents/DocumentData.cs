@@ -66,6 +66,11 @@ public record DocumentData
     public IReadOnlyList<DateTime> Dates { get; init; } = [];
 
     /// <summary>
+    /// Whether it's a list of invoices from several towns. In that case there's no town.
+    /// </summary>
+    internal bool IsInvoiceList { get; init; }
+
+    /// <summary>
     /// Whether the document is about a person or a health insurer that could be recognized.
     /// </summary>
     public bool HasSubject => IsAboutOnePerson || CleanPart(HealthInsurer) != "";
@@ -134,6 +139,7 @@ public record DocumentData
     /// </summary>
     public bool IsCompatibleWith(DocumentData other)
     {
+        if (IsInvoiceList != other.IsInvoiceList && Town != other.Town) return false;
         if (!HasSubject || !other.HasSubject) return true;
         if (Town != null && other.Town != null && CleanPart(Town) != CleanPart(other.Town)) return false;
         if (IsAboutOnePerson && other.IsAboutOnePerson) return CleanPart(PersonDni) == CleanPart(other.PersonDni);

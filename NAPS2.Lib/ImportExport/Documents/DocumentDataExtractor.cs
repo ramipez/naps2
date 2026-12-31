@@ -21,6 +21,10 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex CuitPattern = new(
         @"(?<!\d)(2[034567]|3[034])[-–\s.]{0,3}(\d{2}\.?\d{3}\.?\d{3})[-–\s.]{0,3}(\d)(?!\d)");
 
+    // The same, but it can have one digit more or less
+    private static readonly Regex CuitWithErrorsPattern = new(
+        @"(?<!\d)(?:\d{10,12}|\d{1,3}[-–\s.]{1,3}\d{2}\.?\d{3}\.?\d{3}[-–\s.]{0,3}\d|\d{2}[-–\s.]{1,3}\d{7,9}[-–\s.]{1,3}\d)(?!\d)");
+
     private static readonly Regex CbuPattern = new(@"(?<!\d)(?:\d[ \-.]?){21}\d(?!\d)");
 
     private static readonly Regex NumericDatePattern = new(
@@ -52,13 +56,20 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex CommonWords = new(
         @"(?<!\w)(DE|DEL|LA|LAS|LOS|POR|FECHA|TOTAL|SUBTOTAL|IMPORTE|CUIT|IVA|COMPROBANTE|OBRA|SOCIAL|ENTRADA|RECIBIDO|RECEPCION)(?!\w)");
 
-    // E.g. "Punto de Venta: 00003 Comp. Nro: 00001234"
+    // E.g. "Punto de Venta: 00003 Comp. Nro: 00001234". OCR can add something between them (e.g. "00003 |<Comp. Nro").
     private static readonly Regex PointOfSaleNumberPattern = new(
-        @"PUNTO\s+DE\s+VENTA\s*[:.]?\s*(\d{4,5})\s+COMP[.\s]*N(?:RO|UMERO|[°º])\s*[:.]*\s*(\d{8})(?!\d)");
+        @"PUNTO\s+DE\s+VENTA\s*[:.]?\s*(\d{4,5})(?!\d)\s*(?:\S{1,2}\s?){0,2}\s*COMP[.\s]*N(?:RO|UMERO|[°º])\s*[:.]*\s*(\d{8})(?!\d)");
+
+    // The same, but in separate lines because of the order in which OCR reads the page
+    private static readonly Regex PointOfSaleLabel = new(@"PUNTO\s+DE\s+VENTA\s*[:.]?\s*(\d{4,5})(?!\d)");
+    private static readonly Regex NumberLabel = new(@"(?<!\w)COMP[.\s]*N(?:RO|UMERO|[°º])\s*[:.]*\s*(\d{8})(?!\d)");
 
     // E.g. "Factura B N° 0003-00001234"
     private static readonly Regex InvoiceNumberPattern = new(
         @"(?<!\w)(?:N(?:RO|UMERO)?\s*[°º.:]*|FACTURA(?:\s+[""']?[ABCEM][""']?)?)[ \t]*[:.]?[ \t]*(\d{4,5})[ \t]?-[ \t]?(\d{8})(?!\d)");
+
+    // E.g. "0003-00001234" in a list of invoices
+    private static readonly Regex ListedInvoiceNumber = new(@"(?<![\d\-])\d{4,5}[ \t]?-[ \t]?\d{8}(?![\d\-])");
 
     private static readonly Regex OtherNumberLabel = new(@"(?<!\w)(?:REMITO|RECIBO|ASOCIAD[OA]S?|ORDEN|EXPEDIENTE)(?!\w)");
 
@@ -110,7 +121,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static readonly Regex InsurerFullName = new(@"(?<!\w)OBRA\s+SOCIAL\s+(?=(?:DEL?|PARA)\s)");
 
     private static readonly Regex InvoiceRecipientLabel =
-        new(@"(?<!\w)APELLIDO\s+Y\s+NOMBRE\s*/\s*RAZON\s+SOCIAL\s*:[ \t]*");
+        new(@"(?<!\w)[A-Z]{8}\s+Y\s+NOMBRE\s*/\s*RAZON\s+SOCIAL\s*[:.][ \t]*");
 
     private static readonly Regex CompanyNameEnd = new(
         @"\t|\s{3,}|\||;|(?<!\w)(?:DOMICILIO|CONDICION|CUIT|C\.U\.I\.T|DNI|FECHA|LOCALIDAD|TEL|TELEFONO|PERIODO)(?!\w)");
@@ -192,9 +203,11 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             }
         }
 
-        var insurer = FindHealthInsurer(text, folded);
+        // If the name of the recipient is known, any other insurer in the text is only a mention or an OCR error
+        var recipientName = FindInvoiceRecipient(text, folded, invoice);
+        var insurer = FindHealthInsurer(text, folded, recipientName == null);
         var personName = person?.Name;
-        if (invoice?.RecipientId != null && FindInvoiceRecipient(text, folded, invoice) is { } recipient)
+        if (invoice?.RecipientId != null && recipientName is { } recipient)
         {
             if (invoice.RecipientDni != null)
             {
@@ -204,11 +217,18 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             }
             else
             {
-                insurer = FindKeyword(keywords.HealthInsurers, recipient, TextFolding.Fold(recipient))
-                    ?.HealthInsurerName ?? CreateInsurerName(recipient);
+                insurer = FindInsurerByName(recipient)?.HealthInsurerName ?? CreateInsurerName(recipient);
                 personName = null;
                 personDni = null;
             }
+        }
+
+        else if (invoice == null && recipientName != null && FindInsurerByName(recipientName) is { } known)
+        {
+            // Without the QR code we only know that the recipient isn't a person if it's an insurer in the list
+            insurer = known.HealthInsurerName;
+            personName = null;
+            personDni = null;
         }
 
         // The name can be incomplete, but the number in the registry of insurers is short and easy to read
@@ -226,15 +246,19 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             ?.HealthInsurerName ?? insurer;
 
         var invoiceDate = invoice?.Date ?? FindInvoiceDate(folded);
+        bool isInvoiceList = invoice == null && IsInvoiceList(text, folded);
         return new DocumentData
         {
-            Town = FindByCuit(keywords.Towns, allCuits)?.Name ?? FindTown(text, folded),
+            Town = isInvoiceList ? null
+                : FindByCuit(keywords.Towns, allCuits)?.Name ?? FindTown(text, folded),
+            IsInvoiceList = isInvoiceList,
             HealthInsurerName = insurer,
             PersonSurname = personName?.Surname,
             PersonGivenNames = personName?.GivenNames,
             PersonDni = personDni,
             InvoiceNumber = invoice != null ? invoice.Number ?? FindInvoiceNumber(folded)
-                : invoiceDate != null || InvoiceTitle.IsMatch(folded) ? FindInvoiceNumber(folded)
+                : invoiceDate != null || InvoiceTitle.IsMatch(folded) || HasPointOfSaleNumber(folded)
+                    ? FindInvoiceNumber(folded)
                 : null,
             InvoiceDate = invoiceDate,
             ReceptionDate = invoice != null || invoiceDate != null || InvoiceTitle.IsMatch(folded)
@@ -254,17 +278,44 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         cuits.Select(cuit => keywords.FirstOrDefault(x => x.Cuits.Contains(cuit))).FirstOrDefault(x => x != null);
 
     /// <summary>
-    /// Finds the keyword with a CUIT that only has one digit different from an invalid one in the text, which must be an OCR
-    /// error.
+    /// Finds the keyword with a CUIT that is the same as an invalid one in the text except for one digit that's different,
+    /// missing or added, which must be an OCR error.
     /// </summary>
     private static DocumentKeywords.Keyword? FindBySimilarCuit(IReadOnlyList<DocumentKeywords.Keyword> keywords,
         string folded, IReadOnlyCollection<string> validCuits)
     {
-        var invalidCuits = CuitPattern.Matches(folded).Select(x => Digits(x.Value))
-            .Where(x => x.Length == 11 && !IsValidCuit(x)).Distinct().ToList();
+        var invalidCuits = CuitWithErrorsPattern.Matches(folded).Select(x => Digits(x.Value))
+            .Where(x => !IsValidCuit(x)).Distinct().ToList();
         var similar = keywords.Where(keyword => keyword.Cuits.Any(cuit => !validCuits.Contains(cuit) &&
-            invalidCuits.Any(x => x.Zip(cuit, (a, b) => a != b).Count(isDifferent => isDifferent) == 1))).ToList();
+            invalidCuits.Any(x => HasOneError(x, cuit)))).ToList();
         return similar.Count == 1 ? similar[0] : null;
+
+        static bool HasOneError(string cuit, string correct)
+        {
+            int start = 0, end = 0;
+            int length = Math.Min(cuit.Length, correct.Length);
+            while (start < length && cuit[start] == correct[start]) start++;
+            while (end < length - start && cuit[cuit.Length - 1 - end] == correct[correct.Length - 1 - end]) end++;
+            return Math.Max(cuit.Length, correct.Length) - start - end == 1;
+        }
+    }
+
+    /// <summary>
+    /// Whether the text is a list of invoices from several towns, so it isn't about any of them.
+    /// </summary>
+    private bool IsInvoiceList(string text, string folded)
+    {
+        if (HasPointOfSaleNumber(folded) ||
+            ListedInvoiceNumber.Matches(folded).Select(x => x.Value).Distinct().Take(2).Count() < 2)
+        {
+            return false;
+        }
+        var towns = TownLabel.Matches(folded).Select(x => ReadTown(text.Substring(x.Index + x.Length))?.Name).WhereNotNull()
+            .Select(x => FindKeyword(keywords.Towns, x, x)?.Name ?? x)
+            .Concat(keywords.Towns.Where(x => x.Find(text, folded, true).Any()).Select(x => x.Name))
+            .Distinct().ToList();
+        // The name can be cut off
+        return towns.Count(x => !towns.Any(y => y != x && y.StartsWith(x))) > 1;
     }
 
     /// <summary>
@@ -273,6 +324,12 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private static string? FindInvoiceNumber(string folded)
     {
         var matches = PointOfSaleNumberPattern.Matches(folded).ToList();
+        if (matches.Count == 0 && HasPointOfSaleNumber(folded))
+        {
+            var pointsOfSale = PointOfSaleLabel.Matches(folded).Select(x => x.Groups[1].Value.PadLeft(5, '0')).Distinct().ToList();
+            var separateNumbers = NumberLabel.Matches(folded).Select(x => x.Groups[1].Value).Distinct().ToList();
+            return pointsOfSale.Count == 1 && separateNumbers.Count == 1 ? $"{pointsOfSale[0]}-{separateNumbers[0]}" : null;
+        }
         if (matches.Count == 0)
         {
             matches = InvoiceNumberPattern.Matches(folded).Where(x =>
@@ -284,6 +341,9 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
         var numbers = matches.Select(x => $"{x.Groups[1].Value.PadLeft(5, '0')}-{x.Groups[2].Value}").Distinct().ToList();
         return numbers.Count == 1 ? numbers[0] : null;
     }
+
+    private static bool HasPointOfSaleNumber(string folded) => PointOfSaleNumberPattern.IsMatch(folded) ||
+        PointOfSaleLabel.IsMatch(folded) && NumberLabel.IsMatch(folded);
 
     private string? FindTown(string text, string folded)
     {
@@ -349,7 +409,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
     private HealthInsurerName CreateInsurerName(string name) =>
         keywords.GetHealthInsurerName(InsurerNameEnd.Replace(TextFolding.Fold(name), ""));
 
-    private HealthInsurerName? FindHealthInsurer(string text, string folded)
+    private HealthInsurerName? FindHealthInsurer(string text, string folded, bool allowMentions)
     {
         var labelled = InsurerLabel.Matches(folded).Select(x => GetValue(text, folded, x.Index + x.Length))
             .Where(x => x.Count(char.IsLetter) >= 3 && !NoInsurer.IsMatch(TextFolding.Fold(x))).ToList();
@@ -371,11 +431,27 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             // A line in uppercase is the actual name, but otherwise it can be a sentence that mentions other things too
             if (!name.Any(char.IsLower)) return CreateInsurerName(name);
         }
-        return FindKeyword(keywords.HealthInsurers, text, folded)?.HealthInsurerName ??
+        return (allowMentions ? FindKeyword(keywords.HealthInsurers, text, folded)?.HealthInsurerName : null) ??
                (name != null ? CreateInsurerName(name.Split(',', '.')[0]) : null);
     }
 
-    private static string? FindInvoiceRecipient(string text, string folded, InvoiceQrCode invoice)
+    /// <summary>
+    /// Finds the insurer in the list that has the provided name, which can have a wrong letter because of OCR errors.
+    /// </summary>
+    private DocumentKeywords.Keyword? FindInsurerByName(string name)
+    {
+        const int minLength = 10;
+
+        var folded = TextFolding.Fold(name);
+        if (FindKeyword(keywords.HealthInsurers, name, folded) is { } known) return known;
+        var similar = keywords.HealthInsurers.Where(x => x.Aliases.Select(TextFolding.Fold).Any(alias =>
+            alias.Length >= minLength && folded.Length >= alias.Length &&
+            (folded.Length == alias.Length || !char.IsLetterOrDigit(folded[alias.Length])) &&
+            alias.Zip(folded, (a, b) => a != b).Count(isDifferent => isDifferent) == 1)).ToList();
+        return similar.Count == 1 ? similar[0] : null;
+    }
+
+    private static string? FindInvoiceRecipient(string text, string folded, InvoiceQrCode? invoice)
     {
         // With OCR the name is after its label, but the text in the original PDF files is in a different order, with the
         // name after the issuer's CUIT
@@ -384,6 +460,7 @@ public class DocumentDataExtractor(DocumentKeywords keywords, DateTime currentDa
             int start = match.Index + match.Length;
             if (ReadCompanyName(text, start) is { } name) return name;
         }
+        if (invoice == null) return null;
         var issuer = Regex.Match(folded, $@"(?<=^|\n){Regex.Escape(invoice.IssuerCuit ?? "-")}\s*\n");
         return issuer.Success ? ReadCompanyName(text, issuer.Index + issuer.Length) : null;
     }
