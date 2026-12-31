@@ -1,6 +1,7 @@
 ﻿using NAPS2.EtoForms;
 using NAPS2.EtoForms.Notifications;
 using NAPS2.ImportExport;
+using NAPS2.Lib.Tests.ImportExport.Documents;
 using NAPS2.Pdf;
 using NAPS2.Scan;
 using NAPS2.Sdk.Tests;
@@ -518,6 +519,174 @@ public class AutoSaverTests : ContextualTests
         Assert.False(IsDisposed(output[0]));
         Assert.True(IsDisposed(scanned[0]));
         Assert.Empty(Folder.GetFiles());
+    }
+
+    [Theory]
+    [InlineData("test$(n).pdf", "test1.pdf")]
+    [InlineData("test.pdf", "test.1.pdf")]
+    [InlineData("test$(n).jpg", "test1.jpg")]
+    public async Task FilePerPage_SavesWhileScanning(string name, string firstFile)
+    {
+        var settings = new AutoSaveSettings { FilePath = P(name), Separator = SaveSeparator.FilePerPage };
+
+        async IAsyncEnumerable<ProcessedImage> Scan()
+        {
+            foreach (var image in CreateScannedImages(ImageResources.dog, ImageResources.dog_gray)) yield return image;
+            // The scan only continues once the first file is saved
+            await WaitForFile(P(firstFile));
+            yield return CreateScannedImage();
+        }
+
+        Assert.Equal(3, (await _autoSaver.Save(settings, Scan()).ToListAsync()).Count);
+        Assert.Equal(3, Folder.GetFiles().Length);
+    }
+
+    [Fact]
+    public async Task Document_SavesWhileScanning()
+    {
+        SetUpInvoiceOcr();
+        var settings = InvoiceSettings("$(obrasocial)/$(municipio) $(factura) $(emision) $(presentacion).pdf");
+        var firstFile = P("OSDE/TANDIL 00003-00000001 2023-11-03.pdf");
+        var secondFile = P("OSDE/TANDIL 00003-00000002 2023-12-05.pdf");
+
+        async IAsyncEnumerable<ProcessedImage> Scan()
+        {
+            yield return CreateInvoice(1, "2023-11-03");
+            yield return CreateInvoice(1, "2023-11-03");
+            yield return CreateInvoice(2, "2023-12-05");
+            // The scan only continues once the first invoice is saved
+            await WaitForFile(firstFile);
+            Assert.False(File.Exists(secondFile));
+            // Another copy
+            yield return CreateInvoice(1, "2023-11-03");
+            await WaitForFile(secondFile);
+        }
+
+        Assert.Equal(4, (await _autoSaver.Save(settings, Scan()).ToListAsync()).Count);
+
+        PdfAsserts.AssertPageCount(3, firstFile);
+        PdfAsserts.AssertPageCount(1, secondFile);
+        // There's a text file for each PDF and nothing temporary
+        Assert.Equal(4, Directory.GetFiles(P("OSDE")).Length);
+        _saveNotify.Received(1).PdfSaved(firstFile);
+        _errorOutput.DidNotReceiveWithAnyArgs().DisplayError(default!, default(Exception)!);
+    }
+
+    [Fact]
+    public async Task Document_RenamedWithMorePages()
+    {
+        SetUpInvoiceOcr();
+        // Without the number the invoices for the same health insurer are combined, using the latest date
+        var settings = InvoiceSettings("$(obrasocial) $(emision).pdf");
+
+        async IAsyncEnumerable<ProcessedImage> Scan()
+        {
+            yield return CreateInvoice(1, "2023-11-03");
+            yield return CreateInvoice(2, "2023-10-05", "Obra Social: IOMA");
+            await WaitForFile(P("OSDE 2023-11-03.pdf"));
+            yield return CreateInvoice(3, "2023-12-05");
+        }
+
+        await _autoSaver.Save(settings, Scan()).ToListAsync();
+
+        PdfAsserts.AssertPageCount(2, P("OSDE 2023-12-05.pdf"));
+        PdfAsserts.AssertPageCount(1, P("IOMA 2023-10-05.pdf"));
+        Assert.Equal(4, Folder.GetFiles().Length);
+    }
+
+    [Fact]
+    public async Task Document_KeepsFileChangedWhileScanning()
+    {
+        SetUpInvoiceOcr();
+        var settings = InvoiceSettings("$(factura).pdf");
+        var firstFile = P("00003-00000001.pdf");
+
+        async IAsyncEnumerable<ProcessedImage> Scan()
+        {
+            yield return CreateInvoice(1, "2023-11-03");
+            yield return CreateInvoice(2, "2023-12-05");
+            await WaitForFile(firstFile);
+            File.WriteAllText(firstFile, "blah");
+            yield return CreateInvoice(1, "2023-11-03");
+        }
+
+        await _autoSaver.Save(settings, Scan()).ToListAsync();
+
+        Assert.Equal("blah", File.ReadAllText(firstFile));
+        PdfAsserts.AssertPageCount(2, P("00003-00000001.1.pdf"));
+    }
+
+    [Fact]
+    public async Task Document_FilePerPage()
+    {
+        SetUpInvoiceOcr();
+        var settings = InvoiceSettings("$(factura).pdf") with { Separator = SaveSeparator.FilePerPage };
+
+        async IAsyncEnumerable<ProcessedImage> Scan()
+        {
+            yield return CreateInvoice(1, "2023-11-03");
+            await WaitForFile(P("00003-00000001.pdf"));
+            yield return CreateInvoice(1, "2023-11-03");
+        }
+
+        await _autoSaver.Save(settings, Scan()).ToListAsync();
+
+        PdfAsserts.AssertPageCount(1, P("00003-00000001.pdf"));
+        PdfAsserts.AssertPageCount(1, P("00003-00000001.1.pdf"));
+    }
+
+    [Fact]
+    public async Task Document_ClearAfterSaving_ErrorInOneFile()
+    {
+        SetUpInvoiceOcr();
+        var settings = InvoiceSettings("$(factura)/a.pdf") with { ClearImagesAfterSaving = true };
+        // This makes it impossible to create the folder
+        File.WriteAllText(P("00003-00000002"), "blah");
+        var scanned = new[]
+        {
+            CreateInvoice(1, "2023-11-03"), CreateInvoice(2, "2023-12-05"), CreateInvoice(3, "2023-12-06")
+        };
+
+        var output = await _autoSaver.Save(settings, scanned.ToAsyncEnumerable()).ToListAsync();
+
+        // Only the page that wasn't saved is returned
+        Assert.Same(scanned[1], Assert.Single(output));
+        Assert.False(IsDisposed(scanned[1]));
+        Assert.True(IsDisposed(scanned[0]));
+        PdfAsserts.AssertPageCount(1, P("00003-00000001/a.pdf"));
+        PdfAsserts.AssertPageCount(1, P("00003-00000003/a.pdf"));
+        _errorOutput.ReceivedWithAnyArgs(1).DisplayError(default!, default(Exception)!);
+    }
+
+    private AutoSaveSettings InvoiceSettings(string name)
+    {
+        _config.Run.Set(c => c.EnableOcr, true);
+        _config.Run.Set(c => c.OcrLanguageCode, "spa");
+        return new AutoSaveSettings { FilePath = P(name), Separator = SaveSeparator.FilePerScan };
+    }
+
+    private readonly Dictionary<IMemoryImage, string> _invoiceTexts = new();
+
+    private void SetUpInvoiceOcr() =>
+        SetUpFakeOcr(_invoiceTexts, "Municipalidad de Tandil\nObra Social: OSDE", delay: 0, splitWords: true);
+
+    private ProcessedImage CreateInvoice(int number, string date, string insurer = null)
+    {
+        var cuit = insurer == null ? 30123456781 : 30712345671;
+        // The additional QR code makes the image different
+        string[] qrCodes = [DocumentDataExtractorTests.CreateInvoiceQr(number, 80, cuit, date)];
+        var image = TestQrImages.Create(ScanningContext, insurer == null ? qrCodes : [..qrCodes, insurer]);
+        if (insurer != null)
+        {
+            lock (_invoiceTexts) _invoiceTexts.Add(image.Render(), "Municipalidad de Tandil\n" + insurer);
+        }
+        return image;
+    }
+
+    private static async Task WaitForFile(string path)
+    {
+        for (int i = 0; i < 300 && !(File.Exists(path) && new FileInfo(path).Length > 0); i++) await Task.Delay(100);
+        Assert.True(File.Exists(path), path);
     }
 
     // TODO: Finish out tests
