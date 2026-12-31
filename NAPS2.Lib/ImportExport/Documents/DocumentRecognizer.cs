@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Channels;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
 using NAPS2.Scan;
@@ -48,80 +50,93 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
             try
             {
                 if (progress.IsCancellationRequested) return [];
-                var documents = separatePages
-                    ? pages.Select(x => new List<Page> { x }).ToList()
-                    : SplitPages(pages, separateInvoices);
-                return NameDocuments(documents, combine: !separatePages);
+                var grouper = new DocumentGrouper(extractor, currentDate, separatePages, separateInvoices);
+                foreach (var page in pages) grouper.Add(page);
+                grouper.EndGroup();
+                return grouper.Documents.Select(x => grouper.CreateDocument(x)).ToList();
             }
             finally
             {
                 DisposeImages(pages);
             }
-
-            List<RecognizedDocument> NameDocuments(List<List<Page>> splitDocuments, bool combine)
-            {
-                var results = new List<(string Name, DocumentData NameData, bool CanCombine, List<Page> Pages)>();
-                var namesByInvoiceKey = new Dictionary<string, (string Name, DocumentData Data)>();
-                foreach (var document in splitDocuments)
-                {
-                    var data = ExtractAll(document);
-                    var (name, nameData) = (data.GetFileNameWithoutDate(), data);
-                    var invoiceKey = document.Select(x => x.InvoiceKey).WhereNotNull().FirstOrDefault();
-                    if (invoiceKey != null && data.HasSubject)
-                    {
-                        // The CUIT in the QR code is exact, while the name could have OCR errors
-                        (name, nameData) = namesByInvoiceKey.GetOrSet(invoiceKey, (name, nameData));
-                    }
-                    int existing = combine && data.HasSubject
-                        ? results.FindIndex(x => x.CanCombine && x.Name == name && !IsHomonym(x.Pages, document) &&
-                                                 (!separateInvoices || IsSameInvoice(x.Pages, document)))
-                        : -1;
-                    if (existing != -1)
-                    {
-                        results[existing].Pages.AddRange(document);
-                    }
-                    else
-                    {
-                        results.Add((name, nameData, data.HasSubject, document.ToList()));
-                    }
-                }
-                return results.Select(x =>
-                {
-                    // The invoices that are combined can have different dates, so we use the latest one
-                    var invoiceDate = x.Pages.Max(page => page.Data.InvoiceDate);
-                    var receptionDate = x.Pages.Max(page => page.Data.ReceptionDate);
-                    var numbers = x.Pages.Select(page => page.Data.InvoiceNumber).WhereNotNull().Distinct().ToList();
-                    var data = ExtractAll(x.Pages) with
-                    {
-                        InvoiceNumber = numbers.Count == 1 ? numbers[0] : null,
-                        InvoiceDate = invoiceDate,
-                        // If the latest invoice has no reception date, the one from a previous invoice would be confusing
-                        ReceptionDate = receptionDate < invoiceDate ? null : receptionDate
-                    };
-                    return new RecognizedDocument(
-                        data.AddDate(x.Name, currentDate),
-                        x.Pages.Select(page => Rotate(page.Image, page.Rotation)).ToList(),
-                        data,
-                        (data with
-                        {
-                            Town = x.NameData.Town, HealthInsurerName = x.NameData.HealthInsurerName
-                        }).GetPlaceholderValues(data.AddDate(x.Name, currentDate)),
-                        x.Pages.SelectMany(page => page.QrCodes).Distinct().ToList());
-                }).ToList();
-            }
-
-            // The CUIT is exact, so the full names are only compared if we don't have it
-            bool IsHomonym(List<Page> document1, List<Page> document2)
-            {
-                var cuit1 = document1.Select(x => x.Invoice?.RecipientId).FirstOrDefault(x => x != null);
-                var cuit2 = document2.Select(x => x.Invoice?.RecipientId).FirstOrDefault(x => x != null);
-                return cuit1 != null && cuit2 != null
-                    ? cuit1 != cuit2 && ExtractAll(document1).IsSubjectFromInitials
-                    : ExtractAll(document1).IsHomonymOf(ExtractAll(document2));
-            }
-
-            DocumentData ExtractAll(List<Page> document) => DocumentRecognizer.ExtractAll(extractor, document);
         });
+    }
+
+    /// <summary>
+    /// Recognizes documents while their pages are still being added (e.g. scanned), with the same result as Recognize. A
+    /// null image separates the previous pages from the next ones, so they're never in the same document.
+    ///
+    /// Each document is returned as soon as there's a page from another one. If it has more pages later (e.g. a copy of an
+    /// invoice), it's returned again with all of them once there are no more images. This only happens once, as otherwise
+    /// a document could be saved many times.
+    ///
+    /// The returned documents must be disposed. The provided images aren't disposed and must be kept until this finishes.
+    /// </summary>
+    public async IAsyncEnumerable<LiveDocument> RecognizeLive(ChannelReader<ProcessedImage?> images,
+        OcrParams ocrParams, bool separatePages, DateTime currentDate, bool separateInvoices, Action pageDone,
+        [EnumeratorCancellation] CancellationToken cancelToken = default)
+    {
+        var extractor = new DocumentDataExtractor(getKeywords(), currentDate);
+        var grouper = new DocumentGrouper(extractor, currentDate, separatePages, separateInvoices);
+        using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+        var stopToken = stopCts.Token;
+        // The pages are read at the same time, but they're grouped in order
+        var pageTasks = Channel.CreateUnbounded<Task<Page>?>();
+        var allPageTasks = new List<Task<Page>>();
+        var pageIndices = new Dictionary<Page, int>(ReferenceEqualityComparer.Instance);
+        var readTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var image in images.ReadAllAsync(stopToken))
+                {
+                    var task = image == null ? null : ReadPage(image, extractor, ocrParams, true, pageDone, stopToken);
+                    if (task != null) allPageTasks.Add(task);
+                    pageTasks.Writer.TryWrite(task);
+                }
+                pageTasks.Writer.Complete();
+            }
+            catch (Exception ex)
+            {
+                pageTasks.Writer.Complete(ex);
+            }
+        });
+        try
+        {
+            await foreach (var pageTask in pageTasks.Reader.ReadAllAsync(cancelToken))
+            {
+                if (pageTask == null)
+                {
+                    foreach (var document in grouper.EndGroup()) yield return CreateLiveDocument(document);
+                    continue;
+                }
+                var page = await pageTask;
+                // The text could be incomplete if it was cancelled
+                cancelToken.ThrowIfCancellationRequested();
+                pageIndices.Add(page, pageIndices.Count);
+                if (grouper.Add(page) is { } completed) yield return CreateLiveDocument(completed);
+            }
+            foreach (var document in grouper.EndGroup()) yield return CreateLiveDocument(document);
+        }
+        finally
+        {
+            stopCts.Cancel();
+            await readTask;
+            foreach (var task in allPageTasks)
+            {
+                try
+                {
+                    (await task).Image.Dispose();
+                }
+                catch (Exception)
+                {
+                    // If it's relevant it was already thrown above
+                }
+            }
+        }
+
+        LiveDocument CreateLiveDocument(DocumentGrouper.Document document) => new(document,
+            grouper.CreateDocument(document), document.Pages.Select(x => pageIndices[x]).ToList());
     }
 
     /// <summary>
@@ -188,28 +203,34 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
     private async Task<Page[]> ReadPages(ICollection<ProcessedImage> images, DocumentDataExtractor extractor,
         OcrParams ocrParams, ProgressHandler progress, bool readStamps = true)
     {
-        var cancelToken = progress.CancelToken;
         int pagesDone = 0;
         var tasks = new List<Task<Page>>();
         foreach (var image in images)
         {
-            if (cancelToken.IsCancellationRequested) break;
-            using var rendered = image.Render();
-            var qrCodes = DetectQrCodes(image, rendered);
-            if (OcrDeskewer.CanDeskew(scanningContext, image, ocrParams) && OcrDeskewer.GetTransform(rendered) is { } transform)
-            {
-                var deskewed = image.WithTransform(transform);
-                using var renderedDeskewed = deskewed.Render();
-                // The page will need new OCR, but it could be worse than the previous one
-                var previousText = PdfExporter.ReadPdfText(image, scanningContext.Logger);
-                tasks.Add(CreatePage(deskewed, qrCodes, renderedDeskewed, image, previousText));
-            }
-            else
-            {
-                tasks.Add(CreatePage(image.Clone(), qrCodes, rendered));
-            }
+            if (progress.IsCancellationRequested) break;
+            tasks.Add(ReadPage(image, extractor, ocrParams, readStamps,
+                () => progress.Report(Interlocked.Increment(ref pagesDone), images.Count), progress.CancelToken));
         }
         return await Task.WhenAll(tasks);
+    }
+
+    /// <summary>
+    /// Reads the page in the background. The image is only used until this returns the task.
+    /// </summary>
+    private Task<Page> ReadPage(ProcessedImage image, DocumentDataExtractor extractor, OcrParams ocrParams,
+        bool readStamps, Action pageDone, CancellationToken cancelToken)
+    {
+        using var rendered = image.Render();
+        var qrCodes = DetectQrCodes(image, rendered);
+        if (OcrDeskewer.CanDeskew(scanningContext, image, ocrParams) && OcrDeskewer.GetTransform(rendered) is { } transform)
+        {
+            var deskewed = image.WithTransform(transform);
+            using var renderedDeskewed = deskewed.Render();
+            // The page will need new OCR, but it could be worse than the previous one
+            var previousText = PdfExporter.ReadPdfText(image, scanningContext.Logger);
+            return CreatePage(deskewed, qrCodes, renderedDeskewed, image, previousText);
+        }
+        return CreatePage(image.Clone(), qrCodes, rendered);
 
         async Task<Page> CreatePage(ProcessedImage image, IReadOnlyList<QrCode> qrCodes, IMemoryImage rendered,
             ProcessedImage? imageBeforeDeskew = null, string? previousText = null)
@@ -246,7 +267,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
                 };
             }
             var page = new Page(image, rotation, text, qrCodes.Select(x => x.Text).ToList(), invoice, data);
-            progress.Report(Interlocked.Increment(ref pagesDone), images.Count);
+            pageDone();
             return page;
         }
     }
@@ -276,8 +297,7 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         foreach (var page in pages)
         {
             var current = documents.LastOrDefault();
-            if (current == null || current.Last().PdfPath != page.PdfPath || !IsSameDocument(current, page) ||
-                separateInvoices && page.IsInvoice && !IsSameInvoice(current, [page]))
+            if (current == null || !IsContinuation(current, page, separateInvoices))
             {
                 documents.Add([page]);
             }
@@ -288,6 +308,13 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         }
         return documents;
     }
+
+    /// <summary>
+    /// Whether the page is part of the document, which has the pages just before it.
+    /// </summary>
+    private static bool IsContinuation(List<Page> document, Page page, bool separateInvoices) =>
+        document.Last().PdfPath == page.PdfPath && IsSameDocument(document, page) &&
+        !(separateInvoices && page.IsInvoice && !IsSameInvoice(document, [page]));
 
     private static bool IsSameDocument(List<Page> document, Page page)
     {
@@ -561,9 +588,123 @@ internal class DocumentRecognizer(ScanningContext scanningContext, Func<Document
         }
     }
 
+    /// <summary>
+    /// Groups pages into documents as they're added. Unless separatePages is true, documents that would have the same name
+    /// are combined even if they aren't consecutive.
+    /// </summary>
+    internal class DocumentGrouper(
+        DocumentDataExtractor extractor, DateTime currentDate, bool separatePages, bool separateInvoices)
+    {
+        private readonly Dictionary<string, (string Name, DocumentData Data)> _namesByInvoiceKey = new();
+        private readonly List<Page> _current = [];
+        // The first document that can be combined with the new ones
+        private int _groupStart;
+
+        public List<Document> Documents { get; } = [];
+
+        /// <summary>
+        /// Adds a page. If it isn't part of the previous document, that document is returned unless it was combined with
+        /// one that was already returned.
+        /// </summary>
+        public Document? Add(Page page)
+        {
+            var completed = _current.Count > 0 && (separatePages || !IsContinuation(_current, page, separateInvoices))
+                ? CompleteCurrent()
+                : null;
+            _current.Add(page);
+            return completed;
+        }
+
+        /// <summary>
+        /// Completes all the documents, so the next pages will be in different ones. This returns the last document and the
+        /// ones that have more pages than when they were returned.
+        /// </summary>
+        public List<Document> EndGroup()
+        {
+            var last = _current.Count > 0 ? CompleteCurrent() : null;
+            var changed = Documents.Skip(_groupStart).Where(x => x == last || x.HasNewPages).ToList();
+            changed.ForEach(x => x.HasNewPages = false);
+            _groupStart = Documents.Count;
+            _namesByInvoiceKey.Clear();
+            return changed;
+        }
+
+        private Document? CompleteCurrent()
+        {
+            var pages = _current.ToList();
+            _current.Clear();
+            var data = ExtractAll(extractor, pages);
+            var (name, nameData) = (data.GetFileNameWithoutDate(), data);
+            var invoiceKey = pages.Select(x => x.InvoiceKey).WhereNotNull().FirstOrDefault();
+            if (invoiceKey != null && data.HasSubject)
+            {
+                // The CUIT in the QR code is exact, while the name could have OCR errors
+                (name, nameData) = _namesByInvoiceKey.GetOrSet(invoiceKey, (name, nameData));
+            }
+            var existing = !separatePages && data.HasSubject
+                ? Documents.Skip(_groupStart).FirstOrDefault(x =>
+                    x.NameData.HasSubject && x.Name == name && !IsHomonym(x.Pages, pages) &&
+                    (!separateInvoices || IsSameInvoice(x.Pages, pages)))
+                : null;
+            if (existing != null)
+            {
+                existing.Pages.AddRange(pages);
+                existing.HasNewPages = true;
+                return null;
+            }
+            var document = new Document(name, nameData, pages);
+            Documents.Add(document);
+            return document;
+        }
+
+        public RecognizedDocument CreateDocument(Document document)
+        {
+            var pages = document.Pages;
+            // The invoices that are combined can have different dates, so we use the latest one
+            var invoiceDate = pages.Max(page => page.Data.InvoiceDate);
+            var receptionDate = pages.Max(page => page.Data.ReceptionDate);
+            var numbers = pages.Select(page => page.Data.InvoiceNumber).WhereNotNull().Distinct().ToList();
+            var data = ExtractAll(extractor, pages) with
+            {
+                InvoiceNumber = numbers.Count == 1 ? numbers[0] : null,
+                InvoiceDate = invoiceDate,
+                // If the latest invoice has no reception date, the one from a previous invoice would be confusing
+                ReceptionDate = receptionDate < invoiceDate ? null : receptionDate
+            };
+            var name = data.AddDate(document.Name, currentDate);
+            return new RecognizedDocument(
+                name,
+                pages.Select(page => Rotate(page.Image, page.Rotation)).ToList(),
+                data,
+                (data with
+                {
+                    Town = document.NameData.Town, HealthInsurerName = document.NameData.HealthInsurerName
+                }).GetPlaceholderValues(name),
+                pages.SelectMany(page => page.QrCodes).Distinct().ToList());
+        }
+
+        // The CUIT is exact, so the full names are only compared if we don't have it
+        private bool IsHomonym(List<Page> document1, List<Page> document2)
+        {
+            var cuit1 = document1.Select(x => x.Invoice?.RecipientId).FirstOrDefault(x => x != null);
+            var cuit2 = document2.Select(x => x.Invoice?.RecipientId).FirstOrDefault(x => x != null);
+            return cuit1 != null && cuit2 != null
+                ? cuit1 != cuit2 && ExtractAll(extractor, document1).IsSubjectFromInitials
+                : ExtractAll(extractor, document1).IsHomonymOf(ExtractAll(extractor, document2));
+        }
+
+        internal class Document(string name, DocumentData nameData, List<Page> pages)
+        {
+            public string Name { get; } = name;
+            public DocumentData NameData { get; } = nameData;
+            public List<Page> Pages { get; } = pages;
+            public bool HasNewPages { get; set; }
+        }
+    }
+
     private record PageText(string Text, bool IsSideways);
 
-    private record Page(ProcessedImage Image, int Rotation, string Text, IReadOnlyList<string> QrCodes,
+    internal record Page(ProcessedImage Image, int Rotation, string Text, IReadOnlyList<string> QrCodes,
         InvoiceQrCode? Invoice, DocumentData Data)
     {
         /// <summary>
@@ -596,3 +737,9 @@ internal record RecognizedDocument(string Name, IReadOnlyList<ProcessedImage> Im
         }
     }
 }
+
+/// <summary>
+/// A document from DocumentRecognizer.RecognizeLive. If it's returned again with more pages, it has the same key. The page
+/// indices are the positions of its pages in the provided images, not including separators.
+/// </summary>
+internal record LiveDocument(object Key, RecognizedDocument Document, IReadOnlyList<int> PageIndices);

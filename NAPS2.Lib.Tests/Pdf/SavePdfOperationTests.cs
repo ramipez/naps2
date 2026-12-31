@@ -2,7 +2,6 @@ using System.Threading;
 ﻿using NAPS2.ImportExport;
 using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Email;
-using NAPS2.Images.Bitwise;
 using NAPS2.Lib.Tests.Automation;
 using NAPS2.Lib.Tests.ImportExport.Documents;
 using NAPS2.Ocr;
@@ -11,8 +10,6 @@ using NAPS2.Sdk.Tests;
 using NAPS2.Sdk.Tests.Asserts;
 using NSubstitute;
 using Xunit;
-using ZXing;
-using ZXing.Common;
 
 namespace NAPS2.Lib.Tests.Pdf;
 
@@ -440,23 +437,7 @@ public class SavePdfOperationTests : ContextualTests
         return op;
     }
 
-    private ProcessedImage CreateQrImage(params string[] qrCodes)
-    {
-        var image = ImageContext.Create(600, 600 * qrCodes.Length, ImagePixelFormat.RGB24);
-        new FillColorImageOp(255, 255, 255, 255).Perform(image);
-        foreach (var (qrCode, i) in qrCodes.Select((x, i) => (x, i)))
-        {
-            var matrix = new MultiFormatWriter().encode(qrCode, BarcodeFormat.QR_CODE, 400, 400);
-            var pixels = new byte[400 * 400 * 3];
-            for (int p = 0; p < pixels.Length; p++)
-            {
-                pixels[p] = (byte) (matrix[p / 3 % 400, p / 3 / 400] ? 0 : 255);
-            }
-            new CopyBitwiseImageOp { DestXOffset = 100, DestYOffset = 100 + 600 * i }
-                .Perform(pixels, new PixelInfo(400, 400, SubPixelType.Rgb), image);
-        }
-        return ScanningContext.CreateProcessedImage(image);
-    }
+    private ProcessedImage CreateQrImage(params string[] qrCodes) => TestQrImages.Create(ScanningContext, qrCodes);
 
     [Fact]
     public async Task DocumentName()

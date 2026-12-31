@@ -3,12 +3,14 @@ using System.Threading;
 using NAPS2.EtoForms;
 using NAPS2.ImportExport;
 using NAPS2.ImportExport.Images;
+using NAPS2.Lib.Tests.ImportExport.Documents;
 using NAPS2.Pdf;
 using NAPS2.Scan;
 using NAPS2.Scan.Batch;
 using NAPS2.Sdk.Tests;
 using NAPS2.Sdk.Tests.Asserts;
 using NSubstitute;
+using NSubstitute.Extensions;
 using Xunit;
 
 namespace NAPS2.Lib.Tests.Scan.Batch;
@@ -150,6 +152,41 @@ public class BatchScanPerformerTests : ContextualTests
         Assert.Equal(2, Folder.GetFiles().Length);
         PdfAsserts.AssertImages(P($"SIN PUEBLO-{date}.pdf"), ImageResources.dog);
         PdfAsserts.AssertImages(P($"SIN PUEBLO-{date}.1.pdf"), ImageResources.dog_gray);
+    }
+
+    [Theory]
+    [InlineData(BatchOutputType.SingleFile, 2)]
+    [InlineData(BatchOutputType.MultipleFiles, 1)]
+    public async Task Pdf_DocumentPlaceholder_SavesWhileScanning(BatchOutputType outputType, int expectedPages)
+    {
+        ProcessedImage CreateInvoice(int number) => TestQrImages.Create(ScanningContext,
+            DocumentDataExtractorTests.CreateInvoiceQr(number, 80, 30123456781, "2023-11-03"));
+        SetUpFakeOcr(ifNoMatch: "Municipalidad de Tandil\nObra Social: OSDE", delay: 0, splitWords: true);
+        _config.Run.Set(c => c.EnableOcr, true);
+        _config.Run.Set(c => c.OcrLanguageCode, "spa");
+        var firstFile = P("00003-00000001.pdf");
+        int scan = 0;
+
+        async IAsyncEnumerable<ProcessedImage> Scan()
+        {
+            if (scan++ == 0)
+            {
+                yield return CreateInvoice(1);
+                yield return CreateInvoice(2);
+                yield break;
+            }
+            for (int i = 0; i < 300 && !File.Exists(firstFile); i++) await Task.Delay(100);
+            Assert.True(File.Exists(firstFile));
+            yield return CreateInvoice(1);
+        }
+        _scanPerformer.Configure().PerformScan(default!, default!).ReturnsForAnyArgs(_ => Scan());
+
+        await Run(outputType, SaveSeparator.FilePerScan, P("$(factura).pdf"), [], []);
+
+        // The copy in the second scan is only in the same file if all the scans are together
+        PdfAsserts.AssertPageCount(expectedPages, firstFile);
+        PdfAsserts.AssertPageCount(1, P("00003-00000002.pdf"));
+        Assert.Equal(expectedPages == 1, File.Exists(P("00003-00000001.1.pdf")));
     }
 
     [Fact]

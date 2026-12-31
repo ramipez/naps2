@@ -1,9 +1,9 @@
-﻿using System.Threading;
+﻿using System.Runtime.ExceptionServices;
+using System.Threading;
 using Eto.Forms;
 using NAPS2.EtoForms;
 using NAPS2.EtoForms.Ui;
 using NAPS2.ImportExport;
-using NAPS2.ImportExport.Documents;
 using NAPS2.ImportExport.Images;
 using NAPS2.Ocr;
 using NAPS2.Pdf;
@@ -76,6 +76,8 @@ public class BatchScanPerformer : IBatchScanPerformer
         private ScanProfile _profile;
         private ScanParams _scanParams;
         private List<List<ProcessedImage>> _scans;
+        // Saves the documents while scanning, for names with placeholders like "$(doc)"
+        private LiveSavePdfOperation? _liveSaveOp;
 
         public BatchState(IScanPerformer scanPerformer, PdfExporter pdfExporter, IOperationFactory operationFactory,
             IFormFactory formFactory, Naps2Config config, IProfileManager profileManager,
@@ -116,6 +118,26 @@ public class BatchScanPerformer : IBatchScanPerformer
         }
 
         public async Task Do()
+        {
+            if (_settings.OutputType != BatchOutputType.Load && GetSavePathExtension().ToLower() == ".pdf" &&
+                NameManager.NeedsDocumentName(_savePath!))
+            {
+                _liveSaveOp = new LiveSavePdfOperation(_pdfExporter, _nameManager);
+                _liveSaveOp.Start(_savePath!, _config.Get(c => c.PdfSettings), _config.DefaultOcrParams());
+            }
+            using var cancelRegistration = _cancelToken.Register(() => _liveSaveOp?.Cancel());
+            try
+            {
+                await InputAndOutput();
+            }
+            finally
+            {
+                // In case it was cancelled before the output
+                _liveSaveOp?.CompleteAdding();
+            }
+        }
+
+        private async Task InputAndOutput()
         {
             try
             {
@@ -214,6 +236,10 @@ public class BatchScanPerformer : IBatchScanPerformer
                 return false;
             }
             _scans.Add(scan);
+            if (_settings.OutputType == BatchOutputType.MultipleFiles && _settings.SaveSeparator == SaveSeparator.FilePerScan)
+            {
+                _liveSaveOp?.AddSeparator();
+            }
             return true;
         }
 
@@ -225,11 +251,27 @@ public class BatchScanPerformer : IBatchScanPerformer
             await foreach(var image in images)
             {
                 scan.Add(image);
+                AddToLiveSave(image);
                 _cancelToken.ThrowIfCancellationRequested();
                 _progressCallback(scanNumber == -1
                     ? string.Format(UiStrings.BatchStatusPage, pageNumber++)
                     : string.Format(UiStrings.BatchStatusScanPage, pageNumber++, scanNumber + 1));
             }
+        }
+
+        private void AddToLiveSave(ProcessedImage image)
+        {
+            if (_liveSaveOp == null) return;
+            var separator = _settings.OutputType == BatchOutputType.MultipleFiles
+                ? _settings.SaveSeparator
+                : SaveSeparator.None;
+            if (separator == SaveSeparator.PatchT && image.PostProcessingData.Barcode.IsPatchT)
+            {
+                _liveSaveOp.AddSeparator();
+                return;
+            }
+            _liveSaveOp.AddPage(image);
+            if (separator == SaveSeparator.FilePerPage) _liveSaveOp.AddSeparator();
         }
 
         private bool PromptForNextScan()
@@ -250,7 +292,21 @@ public class BatchScanPerformer : IBatchScanPerformer
             var saveParams = new SaveParams { OverwriteMode = OverwriteMode.Never };
             var allImages = _scans.SelectMany(x => x).ToList();
 
-            if (_settings.OutputType == BatchOutputType.Load)
+            if (_liveSaveOp != null)
+            {
+                _liveSaveOp.CompleteAdding();
+                await _liveSaveOp.Success;
+                foreach (var image in allImages)
+                {
+                    image.Dispose();
+                }
+                _cancelToken.ThrowIfCancellationRequested();
+                if (_liveSaveOp.FirstError is { } error)
+                {
+                    ExceptionDispatchInfo.Capture(error.Exception).Throw();
+                }
+            }
+            else if (_settings.OutputType == BatchOutputType.Load)
             {
                 foreach (var image in allImages)
                 {
@@ -291,28 +347,7 @@ public class BatchScanPerformer : IBatchScanPerformer
             {
                 try
                 {
-                    if (NameManager.NeedsDocumentName(_savePath!))
-                    {
-                        var documents = await new DocumentRecognizer(_pdfExporter.ScanningContext)
-                            .Recognize(images, _config.DefaultOcrParams(), false, saveParams.DateTime, _cancelToken,
-                                NameManager.NeedsSeparateInvoices(_savePath!));
-                        try
-                        {
-                            foreach (var document in documents)
-                            {
-                                _cancelToken.ThrowIfCancellationRequested();
-                                await SavePdf(document.Images.ToList(), saveParams, document);
-                            }
-                        }
-                        finally
-                        {
-                            documents.ForEach(x => x.Dispose());
-                        }
-                    }
-                    else
-                    {
-                        await SavePdf(images, saveParams, null);
-                    }
+                    await SavePdf(images, saveParams);
                 }
                 finally
                 {
@@ -330,41 +365,24 @@ public class BatchScanPerformer : IBatchScanPerformer
             }
         }
 
-        private async Task SavePdf(List<ProcessedImage> images, SaveParams saveParams, RecognizedDocument? document)
+        private async Task SavePdf(List<ProcessedImage> images, SaveParams saveParams)
         {
-            var nameContext = NameContext.FromSaveParams(saveParams);
-            if (document != null)
-            {
-                nameContext = nameContext with
-                {
-                    BatchIndex = null,
-                    DocumentValues = document.PlaceholderValues,
-                    SiblingExtension = document.QrCodes.Any() ? QrTextFile.EXTENSION : null
-                };
-            }
-            using var reservation = _nameManager.Reserve(_savePath!, nameContext);
+            using var reservation = _nameManager.Reserve(_savePath!, NameContext.FromSaveParams(saveParams));
             var exportParams = new PdfExportParams(
                 _config.Get(c => c.PdfSettings.Metadata).Substitute(_nameManager, saveParams.DateTime),
                 _config.Get(c => c.PdfSettings.Encryption),
                 _config.Get(c => c.PdfSettings.Compat),
                 _config.Get(c => c.PdfSettings.Compression));
             var ocrParams = _config.DefaultOcrParams();
-            // If the document was recognized its images are already straightened
-            var imagesToExport = images.Select(x =>
-                document != null ? x.Clone() : OcrDeskewer.Deskew(_pdfExporter.ScanningContext, x, ocrParams)).ToList();
-            bool success;
+            var imagesToExport = images.Select(x => OcrDeskewer.Deskew(_pdfExporter.ScanningContext, x, ocrParams)).ToList();
             try
             {
-                success = await _pdfExporter.Export(reservation.Name, imagesToExport, exportParams, ocrParams,
+                await _pdfExporter.Export(reservation.Name, imagesToExport, exportParams, ocrParams,
                     _cancelToken);
             }
             finally
             {
                 imagesToExport.ForEach(x => x.Dispose());
-            }
-            if (success && document?.QrCodes.Any() == true)
-            {
-                QrTextFile.Write(Path.ChangeExtension(reservation.Name, QrTextFile.EXTENSION), document);
             }
         }
 
